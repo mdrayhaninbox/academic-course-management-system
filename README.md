@@ -3,7 +3,7 @@
 Synchronized **Excel 2021 Master Workbook (32 worksheets + 7 charts)** + **Next.js 15 Web Application** + **Firebase Auth & Cloud Firestore Real-Time Sync** + **Bi-directional Dual-Sync Pipeline**.
 
 ## Live Links
-- **Production Web App (Vercel):** https://academic-course-management-system-m.vercel.app (also aliased at https://biddabari-routine.vercel.app)
+- **Production Web App (Vercel):** https://biddabari-routine2.vercel.app (also aliased at https://academic-course-management-system-m.vercel.app)
 - **GitHub Repository:** https://github.com/mdrayhaninbox/academic-course-management-system
 - **Firebase Console Project:** `academic-course-mgmt-2026`
 
