@@ -181,8 +181,15 @@ export async function POST(req: Request) {
       parts: currentParts
     });
 
-    // Try primary model (gemini-2.5-flash), with fallback to gemini-1.5-flash
-    const candidateModels = ['gemini-2.5-flash', 'gemini-1.5-flash', 'gemini-2.0-flash'];
+    // Prioritize latest models (gemini-3.8-flash as required by Google AI Studio)
+    const requestedModel = body.model?.trim();
+    const candidateModels = [
+      ...(requestedModel ? [requestedModel] : []),
+      'gemini-3.8-flash',
+      'gemini-3.8-flash-lite',
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite'
+    ].filter((m, idx, arr) => arr.indexOf(m) === idx);
     let lastErrorStatus = 0;
     let lastErrorText = '';
 
