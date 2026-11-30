@@ -34,11 +34,13 @@ export default function AdminLoginGate({ onLoginSuccess }: AdminLoginGateProps) 
     try {
       // Background sign-in to Firebase for Firestore sync permissions
       await signInWithEmailAndPassword(auth, 'biddabari@biddabari.com', '@#22#@');
-      localStorage.setItem('biddabari_auth_session', 'true');
+      sessionStorage.setItem('biddabari_auth_session', 'true');
+      localStorage.removeItem('biddabari_auth_session');
       onLoginSuccess();
     } catch (err) {
-      // Even if Firebase network fails, allow local admin session with localStorage
-      localStorage.setItem('biddabari_auth_session', 'true');
+      // Even if Firebase network fails, allow local admin session with sessionStorage
+      sessionStorage.setItem('biddabari_auth_session', 'true');
+      localStorage.removeItem('biddabari_auth_session');
       onLoginSuccess();
     } finally {
       setLoading(false);
