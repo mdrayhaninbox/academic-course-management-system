@@ -51,6 +51,8 @@ import AuthModal from '@/components/AuthModal';
 import CreateSessionModal from '@/components/CreateSessionModal';
 import TeacherManageModal from '@/components/TeacherManageModal';
 import RoomManageModal from '@/components/RoomManageModal';
+import HelpInfoModal from '@/components/HelpInfoModal';
+import UserGuideTab from '@/components/UserGuideTab';
 
 type TabKey =
   | 'dashboard'
@@ -108,6 +110,7 @@ export default function AcademicApp({
   const [editingRoom, setEditingRoom] = useState<Room | null>(null);
   const [selectedSessionIds, setSelectedSessionIds] = useState<Set<string>>(new Set());
   const [globalSearch, setGlobalSearch] = useState('');
+  const [activeHelpKey, setActiveHelpKey] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -1297,6 +1300,16 @@ export default function AcademicApp({
               </button>
             )}
 
+            {/* User Guide Pill */}
+            <button
+              onClick={() => setTab('guide')}
+              title="ব্যবহারকারী নির্দেশিকা (User Guide)"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold shadow-2xs transition active:scale-95"
+            >
+              <HelpCircle className="w-3.5 h-3.5 text-indigo-600" />
+              <span>User Guide</span>
+            </button>
+
             {/* Import / Export / Print */}
             <button
               onClick={() => setImportModalOpen(true)}
@@ -1378,6 +1391,7 @@ export default function AcademicApp({
             fStatus={fStatus}
             setFStatus={setFStatus}
             onNavigate={t => setTab(t)}
+            onOpenHelp={key => setActiveHelpKey(key)}
           />
         )}
 
@@ -1391,6 +1405,7 @@ export default function AcademicApp({
             onBulkCourseComplete={handleBulkCourseComplete}
             onOpenEditModal={s => setEditingSession(s)}
             onOpenCreateModal={() => setCreateSessionModalOpen(true)}
+            onOpenHelp={key => setActiveHelpKey(key)}
           />
         )}
 
@@ -2338,24 +2353,10 @@ export default function AcademicApp({
 
         {/* USER GUIDE TAB */}
         {tab === 'guide' && (
-          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
-            <h2 className="font-bold text-[#1B365D] text-lg">ব্যবহারকারী নির্দেশিকা (Complete User Guide — Bangla)</h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs leading-relaxed">
-              {[
-                ['Section A: সিস্টেম পরিচিতি', `৫টি মেইন কোর্স (BCS, Bank Job, Primary, NTRCA, ১১–২০তম গ্রেড), ২টি শর্ট কোর্স, ${db.teachers.length} জন শিক্ষক (আপডেটেড প্রাপ্যতা ইমেজ থেকে ভেরিফাইড), ৫টি রুম (Room 101–105), ৪৪টি বই, ৬৩৯টি অধ্যায় ও ৮৯৩টি টপিকসহ ১৮১ দিনের সম্পূর্ণ রুটিন ও ট্র্যাকিং।`],
-                ['Section B: প্রাথমিক সেটআপ', 'Courses, Holidays & Setup ট্যাবে বা Excel-এর 03. Setup শিটে তারিখ, ৪টি পিরিয়ড (03:00–11:00 PM/AM), এবং কোর্সভিত্তিক সময়সীমা কনফিগারযোগ্য।'],
-                ['Section C: বই ও সূচিপত্র', '৫টি Word ফাইল থেকে সম্পূর্ণ সূচিপত্র কোনো ডুপ্লিকেট বা অধ্যায় বাদ না দিয়ে Books & TOC মডিউলে সংরক্ষিত।'],
-                ['Section D: ক্লাস বণ্টন', 'Class Distribution-এ Approved Classes পরিবর্তন করলে SUM(Approved) = 724 / 362 যাচাই করে।'],
-                ['Section E & F: রুটিন ও Excel Import/Export', 'উপরের বার থেকে সম্পূর্ণ ফরম্যাটেড .xlsx ডাউনলোড করুন বা Excel-এ এডিট করে Import Excel (.xlsx) দিয়ে সরাসরি Web ও Firebase-এ সিঙ্ক করুন।'],
-                ['Section G–L: দৈনিক অপারেশন ও সিঙ্ক', 'এই ওয়েব অ্যাপ এবং Complete_Academic_Management_System.xlsx একই data/academic_db.json স্কিমা ও Cloud Firestore ব্যবহার করে।']
-              ].map(([t, body]) => (
-                <div key={t} className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
-                  <div className="font-bold text-[#1B365D] mb-1">{t}</div>
-                  <p className="text-slate-700">{body}</p>
-                </div>
-              ))}
-            </div>
-          </div>
+          <UserGuideTab
+            onNavigateTab={t => setTab(t)}
+            onOpenHelpModal={key => setActiveHelpKey(key)}
+          />
         )}
         </div>
       </main>
@@ -2411,6 +2412,14 @@ export default function AcademicApp({
           setEditingRoom(null);
         }}
         onSave={handleSaveRoom}
+      />
+      <HelpInfoModal
+        topicKey={activeHelpKey}
+        onClose={() => setActiveHelpKey(null)}
+        onNavigateToGuide={tabKey => {
+          setActiveHelpKey(null);
+          setTab('guide');
+        }}
       />
     </div>
   );

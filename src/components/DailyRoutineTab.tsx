@@ -78,7 +78,8 @@ export default function DailyRoutineTab({
   onToggleStatus,
   onBulkCourseComplete,
   onOpenEditModal,
-  onOpenCreateModal
+  onOpenCreateModal,
+  onOpenHelp
 }: {
   db: AcademicDB;
   dailyDate: string;
@@ -87,6 +88,7 @@ export default function DailyRoutineTab({
   onBulkCourseComplete: (courseId: string, date: string) => void;
   onOpenEditModal: (session: ClassSession) => void;
   onOpenCreateModal?: () => void;
+  onOpenHelp?: (key: string) => void;
 }) {
   const [viewMode, setViewMode] = useState<'grid' | 'list' | 'printPreview'>('grid');
   const [courseFilter, setCourseFilter] = useState<string>('All');
@@ -238,6 +240,17 @@ export default function DailyRoutineTab({
             >
               <Printer className="w-4 h-4" /> Print Daily Schedule (A4)
             </button>
+
+            {onOpenHelp && (
+              <button
+                type="button"
+                onClick={() => onOpenHelp('daily_routine_board')}
+                className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-indigo-600 text-slate-600 hover:text-white border border-slate-200 transition font-mono font-black text-xs flex items-center justify-center shadow-xs active:scale-95 shrink-0"
+                title="দৈনিক রুটিনের কাজ, নিয়ম ও তথ্য জানতে ক্লিক করুন"
+              >
+                ?
+              </button>
+            )}
           </div>
         </div>
 

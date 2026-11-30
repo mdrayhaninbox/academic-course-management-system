@@ -49,6 +49,8 @@ function getTargetDateForWeekday(currentDateStr: string, targetWeekday: Weekday,
   return iso;
 }
 
+import InfoCardButton from '@/components/InfoCardButton';
+
 export default function DashboardTab({
   db,
   filteredSessions,
@@ -67,7 +69,8 @@ export default function DashboardTab({
   setFRoom,
   fStatus,
   setFStatus,
-  onNavigate
+  onNavigate,
+  onOpenHelp
 }: {
   db: AcademicDB;
   filteredSessions: ClassSession[];
@@ -87,6 +90,7 @@ export default function DashboardTab({
   fStatus: string;
   setFStatus: (v: string) => void;
   onNavigate: (tab: 'daily' | 'weekly' | 'sessions' | 'distribution' | 'teachers' | 'content' | 'toc' | 'short' | 'setup' | 'conflicts') => void;
+  onOpenHelp?: (key: string) => void;
 }) {
   const [reportCourseId, setReportCourseId] = useState('C01');
 
@@ -243,7 +247,7 @@ export default function DashboardTab({
               ১-শিক্ষক কোর্স-ডে ব্লক নিয়ম: প্রতিটি কোর্সে ওই দিনের সব পিরিয়ড ১ জন শিক্ষকের নিজ বিষয়ে বরাদ্দ • ৫টি ক্লাসরুম (Room 101–105)
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-2 items-center">
             <button
               onClick={() => onNavigate('daily')}
               className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white text-[#1B365D] hover:bg-sky-50 text-xs font-bold shadow-xs"
@@ -256,6 +260,16 @@ export default function DashboardTab({
             >
               <BookOpen className="w-4 h-4" /> Course Content Manager
             </button>
+            {onOpenHelp && (
+              <button
+                type="button"
+                onClick={() => onOpenHelp('dashboard_spotlight')}
+                className="w-8 h-8 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/20 transition flex items-center justify-center font-bold font-mono text-xs shadow-xs"
+                title="ডেইলি স্পটলাইটের কাজ ও নিয়ম জানতে ক্লিক করুন"
+              >
+                ?
+              </button>
+            )}
           </div>
         </div>
 
@@ -286,6 +300,7 @@ export default function DashboardTab({
                 <RotateCcw className="w-3 h-3" /> Reset Filters
               </button>
             )}
+            {onOpenHelp && <InfoCardButton infoKey="dashboard_filters" onClick={onOpenHelp} position="corner" />}
           </div>
           <span className="text-xs font-bold text-[#1B365D] bg-sky-50 border border-sky-200 px-3 py-1 rounded-full">
             Matched: {filteredSessions.length.toLocaleString()} / {db.classSessions.length.toLocaleString()} Sessions
@@ -448,15 +463,18 @@ export default function DashboardTab({
         <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-bold text-[#1B365D] text-sm">Subject-wise Class Report (বিষয়ভিত্তিক রিপোর্ট)</h3>
-            <select
-              value={reportCourseId}
-              onChange={e => setReportCourseId(e.target.value)}
-              className="border border-slate-300 rounded-lg px-2.5 py-1 text-xs font-bold text-[#1B365D] bg-slate-50"
-            >
-              {db.courses.filter(c => c.courseType === 'Main').map(c => (
-                <option key={c.courseId} value={c.courseId}>{c.courseName}</option>
-              ))}
-            </select>
+            <div className="flex items-center gap-2">
+              <select
+                value={reportCourseId}
+                onChange={e => setReportCourseId(e.target.value)}
+                className="border border-slate-300 rounded-lg px-2.5 py-1 text-xs font-bold text-[#1B365D] bg-slate-50"
+              >
+                {db.courses.filter(c => c.courseType === 'Main').map(c => (
+                  <option key={c.courseId} value={c.courseId}>{c.courseName}</option>
+                ))}
+              </select>
+              {onOpenHelp && <InfoCardButton infoKey="dashboard_subject_progress" onClick={onOpenHelp} position="corner" />}
+            </div>
           </div>
           <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
             {subjectReportRows.map(sub => {
@@ -485,7 +503,10 @@ export default function DashboardTab({
       {/* 5. Monthly Trajectory, Daily Faculty Standby & Session Status Monitor */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs">
-          <h3 className="font-bold text-[#1B365D] text-sm mb-3">Monthly Class Schedule (মাসভিত্তিক ক্লাস)</h3>
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <h3 className="font-bold text-[#1B365D] text-sm">Monthly Class Schedule (মাসভিত্তিক ক্লাস)</h3>
+            {onOpenHelp && <InfoCardButton infoKey="dashboard_monthly" onClick={onOpenHelp} position="corner" />}
+          </div>
           <div className="space-y-2.5">
             {MONTHS.map(m => {
               const list = filteredSessions.filter(s => getMonthLabel(s.scheduledDate) === m && s.classStatus !== 'Cancelled');
@@ -515,12 +536,15 @@ export default function DashboardTab({
                 <UserCheck className="w-4 h-4 text-emerald-700" />
                 Daily Standby &amp; Faculty Coverage ({dailyFacultyReadiness.activeWeekday})
               </h3>
-              <button
-                onClick={() => onNavigate('teachers')}
-                className="text-[11px] font-bold text-sky-700 hover:underline flex items-center gap-0.5 shrink-0"
-              >
-                Matrix <ArrowRight className="w-3 h-3" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => onNavigate('teachers')}
+                  className="text-[11px] font-bold text-sky-700 hover:underline flex items-center gap-0.5 shrink-0"
+                >
+                  Matrix <ArrowRight className="w-3 h-3" />
+                </button>
+                {onOpenHelp && <InfoCardButton infoKey="dashboard_standby" onClick={onOpenHelp} position="corner" />}
+              </div>
             </div>
 
             {/* Interactive Day Selection Buttons */}
@@ -593,12 +617,15 @@ export default function DashboardTab({
                 <ShieldAlert className="w-4 h-4 text-amber-600" />
                 Session Status &amp; Unscheduled Alert
               </h3>
-              <button
-                onClick={() => onNavigate('conflicts')}
-                className="text-[11px] font-bold text-sky-700 hover:underline flex items-center gap-0.5 shrink-0"
-              >
-                Queue <ArrowRight className="w-3 h-3" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => onNavigate('conflicts')}
+                  className="text-[11px] font-bold text-sky-700 hover:underline flex items-center gap-0.5 shrink-0"
+                >
+                  Queue <ArrowRight className="w-3 h-3" />
+                </button>
+                {onOpenHelp && <InfoCardButton infoKey="dashboard_status_alert" onClick={onOpenHelp} position="corner" />}
+              </div>
             </div>
 
             <div className="space-y-2 mb-3">
