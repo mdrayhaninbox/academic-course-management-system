@@ -81,7 +81,8 @@ async function callGeminiApi(
   systemInstruction: string,
   contents: { role: string; parts: any[] }[]
 ) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
+  const cleanModelName = modelName.replace(/^models\//, '');
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${cleanModelName}:generateContent?key=${apiKey}`;
 
   const res = await fetch(url, {
     method: 'POST',
@@ -101,6 +102,52 @@ async function callGeminiApi(
   });
 
   return res;
+}
+
+// Dynamically discover which models are active and available for this API Key
+async function getSupportedModels(apiKey: string): Promise<string[]> {
+  try {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`, {
+      method: 'GET'
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data.models)) {
+        const genModels: string[] = data.models
+          .filter((m: { supportedGenerationMethods?: string[]; name?: string }) =>
+            Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent')
+          )
+          .map((m: { name?: string }) => (m.name || '').replace(/^models\//, ''))
+          .filter(Boolean);
+
+        if (genModels.length > 0) {
+          // Sort with highest priority to recommended models
+          const score = (name: string) => {
+            if (name === 'gemini-3.5-flash-lite') return 100;
+            if (name === 'gemini-3.5-flash') return 90;
+            if (name === 'gemini-3.6-flash') return 80;
+            if (name === 'gemini-3.8-flash') return 70;
+            if (name.includes('flash-lite')) return 60;
+            if (name.includes('flash')) return 50;
+            if (name.includes('pro')) return 30;
+            return 10;
+          };
+          return genModels.sort((a, b) => score(b) - score(a));
+        }
+      }
+    }
+  } catch {
+    // ignore network errors and use defaults
+  }
+
+  // Fallback defaults starting with latest recommended Google models
+  return [
+    'gemini-3.5-flash-lite',
+    'gemini-3.5-flash',
+    'gemini-3.6-flash',
+    'gemini-3.8-flash',
+    'gemini-2.5-flash'
+  ];
 }
 
 export async function POST(req: Request) {
@@ -181,14 +228,12 @@ export async function POST(req: Request) {
       parts: currentParts
     });
 
-    // Prioritize latest models (gemini-3.8-flash as required by Google AI Studio)
+    // Discover supported models directly from Google AI Studio for this API key
     const requestedModel = body.model?.trim();
+    const discoveredModels = await getSupportedModels(apiKey);
     const candidateModels = [
       ...(requestedModel ? [requestedModel] : []),
-      'gemini-3.8-flash',
-      'gemini-3.8-flash-lite',
-      'gemini-2.5-flash',
-      'gemini-2.5-flash-lite'
+      ...discoveredModels
     ].filter((m, idx, arr) => arr.indexOf(m) === idx);
     let lastErrorStatus = 0;
     let lastErrorText = '';

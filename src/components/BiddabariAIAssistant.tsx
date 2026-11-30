@@ -468,7 +468,7 @@ ${tocRawContent ? `[প্রদত্ত সূচিপত্র / টপি�
                   <div className="flex items-center gap-1.5">
                     <h3 className="font-bold text-sm text-white">বিদ্যাবাড়ী AI অ্যাসিস্ট্যান্ট</h3>
                     <span className="text-[10px] px-1.5 py-0.2 rounded bg-sky-400/20 text-sky-200 border border-sky-400/30 font-mono">
-                      Gemini 3.8 Flash
+                      Gemini 3.5 Flash-Lite
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-300 flex items-center gap-1 mt-0.5">
