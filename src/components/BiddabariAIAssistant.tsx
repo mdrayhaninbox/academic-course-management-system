@@ -1,0 +1,757 @@
+'use client';
+
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import {
+  AlertCircle, BookOpen, Bot, Check, ChevronDown, Copy,
+  ExternalLink, Layers, MessageSquare, RotateCcw, Send, Settings,
+  Sparkles, X
+} from 'lucide-react';
+import { AcademicDB, ClassSession, Weekday } from '@/lib/types';
+import { getWeekday } from '@/lib/engine';
+
+interface ChatMessage {
+  id: string;
+  role: 'user' | 'model';
+  text: string;
+  timestamp: string;
+  mode?: 'chat' | 'toc_organizer' | 'routine_audit';
+}
+
+interface BiddabariAIAssistantProps {
+  db: AcademicDB;
+  dailyDate: string;
+  onNavigate?: (tab: 'daily' | 'weekly' | 'sessions' | 'distribution' | 'teachers' | 'content' | 'toc' | 'short' | 'setup' | 'conflicts') => void;
+}
+
+export default function BiddabariAIAssistant({
+  db,
+  dailyDate,
+  onNavigate
+}: BiddabariAIAssistantProps) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<'chat' | 'toc' | 'audit'>('chat');
+  const [showSettings, setShowSettings] = useState(false);
+
+  // API Key state
+  const [apiKey, setApiKey] = useState('');
+  const [savedKey, setSavedKey] = useState('');
+  const [keyStatusMessage, setKeyStatusMessage] = useState('');
+
+  // Chat state
+  const [inputPrompt, setInputPrompt] = useState('');
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // TOC Organizer Form state
+  const [tocBookName, setTocBookName] = useState('');
+  const [tocCourseName, setTocCourseName] = useState('BCS');
+  const [tocSubjectName, setTocSubjectName] = useState('');
+  const [tocProposedClasses, setTocProposedClasses] = useState(12);
+  const [tocRawContent, setTocRawContent] = useState('');
+  const [tocResult, setTocResult] = useState('');
+  const [isTocLoading, setIsTocLoading] = useState(false);
+  const [copiedToc, setCopiedToc] = useState(false);
+
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  // Load API Key from localStorage on mount
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const stored = localStorage.getItem('biddabari_gemini_api_key') || '';
+      setSavedKey(stored);
+      setApiKey(stored);
+    }
+  }, []);
+
+  // Auto-scroll chat to bottom
+  useEffect(() => {
+    if (isOpen && activeTab === 'chat') {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages, isLoading, isOpen, activeTab]);
+
+  // Construct structured live context for Gemini
+  const liveSystemContext = useMemo(() => {
+    const todaySessions = db.classSessions.filter(s => s.scheduledDate === dailyDate);
+    const completedCount = todaySessions.filter(s => s.classStatus === 'Completed').length;
+    const activeWeekday = getWeekday(dailyDate);
+
+    const teacherMap = new Map(db.teachers.map(t => [t.teacherId, t]));
+    const subjectMap = new Map(db.subjects.map(s => [s.subjectId, s]));
+    const roomMap = new Map(db.rooms.map(r => [r.roomId, r]));
+    const topicMap = new Map(db.topics.map(t => [t.topicId, t]));
+    const courseMap = new Map(db.courses.map(c => [c.courseId, c]));
+
+    // Summary of today's 5 main courses
+    const todayCourseSummary = db.courses
+      .filter(c => c.courseType === 'Main')
+      .map(c => {
+        const list = todaySessions.filter(s => s.courseId === c.courseId);
+        const first = list[0];
+        const teacher = first ? teacherMap.get(first.teacherId)?.teacherName : 'নির্ধারিত হয়নি';
+        const subject = first ? subjectMap.get(first.subjectId)?.subjectName : 'নির্ধারিত হয়নি';
+        const room = first ? roomMap.get(first.roomId)?.roomName : c.defaultRoomId;
+        const topic = first ? (topicMap.get(first.topicId)?.topicName || first.topicId) : 'টপিক বরাদ্দ নেই';
+        return `- ${c.courseName}: ${list.length}টি ক্লাস, শিক্ষক: ${teacher}, বিষয়: ${subject}, রুম: ${room}, টপিক: ${topic}`;
+      })
+      .join('\n');
+
+    // Free Standby teachers today
+    const busyTeacherIds = new Set(todaySessions.filter(s => s.classStatus !== 'Cancelled').map(s => s.teacherId));
+    const availMap = new Map(db.availability.map(a => [a.teacherId, a]));
+    const freeStandbyTeachers = db.teachers
+      .filter(t => {
+        const av = availMap.get(t.teacherId);
+        return av && av[activeWeekday] === 'OK' && !busyTeacherIds.has(t.teacherId);
+      })
+      .map(t => `${t.teacherName} (${t.subjectGroup})`);
+
+    return `
+তারিখ: ${dailyDate} (${activeWeekday})
+মোট ক্লাস: ${todaySessions.length}টি (সম্পন্ন: ${completedCount}টি)
+আজকের প্রধান কোর্সসমূহের পরিস্থিতি:
+${todayCourseSummary}
+
+আজকে ফ্রি/স্ট্যান্ডবাই শিক্ষক তালিকা (${freeStandbyTeachers.length} জন):
+${freeStandbyTeachers.length > 0 ? freeStandbyTeachers.join(', ') : 'আজ কোনো অতিরিক্ত স্ট্যান্ডবাই শিক্ষক নেই'}
+
+মোট নথিভুক্ত শিক্ষক: ${db.teachers.length} জন
+মোট ক্লাসরুম: Room 101 থেকে Room 105 (৫টি রুম)
+`;
+  }, [db, dailyDate]);
+
+  const handleSaveApiKey = () => {
+    const trimmed = apiKey.trim();
+    if (typeof window !== 'undefined') {
+      if (trimmed) {
+        localStorage.setItem('biddabari_gemini_api_key', trimmed);
+        setSavedKey(trimmed);
+        setKeyStatusMessage('API Key সফলভাবে সেভ করা হয়েছে!');
+      } else {
+        localStorage.removeItem('biddabari_gemini_api_key');
+        setSavedKey('');
+        setKeyStatusMessage('API Key মুছে ফেলা হয়েছে।');
+      }
+      setTimeout(() => setKeyStatusMessage(''), 3000);
+    }
+  };
+
+  const handleSendMessage = async (textToSend?: string) => {
+    const query = (textToSend || inputPrompt).trim();
+    if (!query || isLoading) return;
+
+    const userMessage: ChatMessage = {
+      id: `usr_${Date.now()}`,
+      role: 'user',
+      text: query,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      mode: 'chat'
+    };
+
+    setMessages(prev => [...prev, userMessage]);
+    if (!textToSend) setInputPrompt('');
+    setIsLoading(true);
+
+    try {
+      const res = await fetch('/api/ai-assistant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: query,
+          systemContext: liveSystemContext,
+          mode: 'chat',
+          apiKey: savedKey || undefined,
+          history: messages.map(m => ({ role: m.role, text: m.text }))
+        })
+      });
+
+      const data = await res.json();
+
+      if (data.success && data.text) {
+        const modelMessage: ChatMessage = {
+          id: `mod_${Date.now()}`,
+          role: 'model',
+          text: data.text,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          mode: 'chat'
+        };
+        setMessages(prev => [...prev, modelMessage]);
+      } else {
+        const errorMessage: ChatMessage = {
+          id: `err_${Date.now()}`,
+          role: 'model',
+          text: `⚠️ **সমস্যা হয়েছে:** ${data.message || data.error || 'উত্তর তৈরি করা যায়নি।'}`,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          mode: 'chat'
+        };
+        setMessages(prev => [...prev, errorMessage]);
+
+        // If no API key, prompt settings
+        if (data.error === 'NO_API_KEY' || data.error === 'INVALID_API_KEY') {
+          setShowSettings(true);
+        }
+      }
+    } catch (err) {
+      const networkErrorMessage: ChatMessage = {
+        id: `err_${Date.now()}`,
+        role: 'model',
+        text: `⚠️ **নেটওয়ার্ক ত্রুটি:** সার্ভারের সাথে সংযোগ করা সম্ভব হয়নি। ইন্টারনেট সংযোগ যাচাই করুন। (${err instanceof Error ? err.message : ''})`,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        mode: 'chat'
+      };
+      setMessages(prev => [...prev, networkErrorMessage]);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleRunTocOrganizer = async () => {
+    if (!tocRawContent.trim() || isTocLoading) return;
+    setIsTocLoading(true);
+    setTocResult('');
+
+    const promptText = `
+দয়া করে নিচের কাঁচা সূচিপত্র/টপিক তালিকাটি বিশ্লেষণ করে মোট ${tocProposedClasses}টি ক্লাসের জন্য নিখুঁতভাবে সাজিয়ে ও ভাগ করে দিন।
+
+বইয়ের নাম: ${tocBookName || 'নির্ধারিত নয়'}
+কোর্স: ${tocCourseName}
+বিষয়: ${tocSubjectName || 'সাধারণ'}
+প্রস্তাবিত ক্লাসের সংখ্যা: ${tocProposedClasses}টি ক্লাস
+
+[কাঁচা সূচিপত্র / টপিক কনটেন্ট]:
+${tocRawContent}
+`;
+
+    try {
+      const res = await fetch('/api/ai-assistant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: promptText,
+          mode: 'toc_organizer',
+          apiKey: savedKey || undefined,
+          bookDetails: {
+            bookName: tocBookName,
+            courseName: tocCourseName,
+            subjectName: tocSubjectName,
+            proposedClasses: tocProposedClasses
+          }
+        })
+      });
+
+      const data = await res.json();
+      if (data.success && data.text) {
+        setTocResult(data.text);
+      } else {
+        setTocResult(`⚠️ সমস্যা: ${data.message || 'সূচিপত্র প্রসেস করা যায়নি।'}`);
+        if (data.error === 'NO_API_KEY' || data.error === 'INVALID_API_KEY') {
+          setShowSettings(true);
+        }
+      }
+    } catch (err) {
+      setTocResult(`⚠️ নেটওয়ার্ক ত্রুটি: ${err instanceof Error ? err.message : 'ব্যর্থ হয়েছে'}`);
+    } finally {
+      setIsTocLoading(false);
+    }
+  };
+
+  const handleCopyText = (text: string, id: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(null), 2000);
+  };
+
+  const handleRunQuickAudit = () => {
+    const auditQuery = `আজকের রুটিন (${dailyDate})-এর একটি সামগ্রিক অডিট (Audit) করুন। কোন কোর্সে ক্লাস কম আছে কি না, কোনো শিক্ষকের ঘাটতি বা স্ট্যান্ডবাই ঘাটতি আছে কি না এবং ক্লাসরুমের বণ্টন ঠিক আছে কি না তা বুলেট পয়েন্টে জানান।`;
+    setActiveTab('chat');
+    handleSendMessage(auditQuery);
+  };
+
+  const quickPrompts = [
+    { label: '📅 আজকের রুটিন ও শিক্ষক তালিকা', text: 'আজকের তারিখে ৫টি কোর্সে কোন কোন শিক্ষক ও বিষয়ে ক্লাস নিচ্ছেন তার পূর্ণাঙ্গ তালিকা দিন।' },
+    { label: '🔍 ফ্রি স্ট্যান্ডবাই শিক্ষক কারা?', text: 'আজকের তারিখে কোন কোন শিক্ষক ফ্রি বা স্ট্যান্ডবাই আছেন?' },
+    { label: '📖 BCS কোর্সের আজকের টপিক', text: 'আজকের তারিখে BCS কোর্সে কোন টপিক পড়ানো হচ্ছে এবং ক্লাস কোন রুমে?' },
+    { label: '⚡ রুটিন কনফ্লিক্ট বা স্বাস্থ্য চেক', text: 'আজকের শিডিউলে কোনো কনফ্লিক্ট, অনুপস্থিতি বা পেন্ডিং সমস্যা আছে কি না বিশ্লেষণ করুন।' }
+  ];
+
+  return (
+    <>
+      {/* 1. Floating AI Assistant Trigger Button */}
+      {!isOpen && (
+        <button
+          type="button"
+          data-biddabari-ai-trigger="true"
+          onClick={() => setIsOpen(true)}
+          className="fixed bottom-6 right-6 z-40 group flex items-center gap-2.5 px-4 py-3 rounded-full bg-gradient-to-r from-indigo-600 via-sky-600 to-[#1B365D] text-white shadow-xl hover:shadow-2xl hover:scale-105 active:scale-95 transition-all duration-300 border border-white/20 select-none cursor-pointer"
+          title="বিদ্যাবাড়ী AI অ্যাসিস্ট্যান্ট ওপেন করুন"
+        >
+          <div className="relative">
+            <Bot className="w-5 h-5 text-sky-200" />
+            <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-emerald-400 rounded-full animate-ping" />
+            <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-emerald-400 rounded-full" />
+          </div>
+          <span className="font-bold text-xs tracking-wide flex items-center gap-1">
+            <span>বিদ্যাবাড়ী AI</span>
+            <Sparkles className="w-3.5 h-3.5 text-amber-300 animate-pulse" />
+          </span>
+        </button>
+      )}
+
+      {/* 2. AI Assistant Main Panel / Drawer */}
+      {isOpen && (
+        <div className="fixed bottom-4 right-4 z-50 w-[95vw] sm:w-[480px] md:w-[540px] h-[88vh] max-h-[720px] bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden animate-in fade-in slide-in-from-bottom-5 duration-200">
+          {/* Header */}
+          <div className="bg-gradient-to-r from-[#1B365D] via-[#1E3A8A] to-[#0F2342] text-white p-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-white/15 border border-white/20 flex items-center justify-center shrink-0">
+                  <Bot className="w-5 h-5 text-sky-300" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-1.5">
+                    <h3 className="font-bold text-sm text-white">বিদ্যাবাড়ী AI অ্যাসিস্ট্যান্ট</h3>
+                    <span className="text-[10px] px-1.5 py-0.2 rounded bg-sky-400/20 text-sky-200 border border-sky-400/30 font-mono">
+                      Gemini
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-300 flex items-center gap-1 mt-0.5">
+                    <span className={`w-1.5 h-1.5 rounded-full ${savedKey ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+                    <span>{savedKey ? 'সংযুক্ত (Online)' : 'API Key প্রয়োজন'}</span>
+                    <span>• {dailyDate}</span>
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setShowSettings(!showSettings)}
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center transition ${
+                    showSettings ? 'bg-white text-[#1B365D]' : 'bg-white/10 hover:bg-white/20 text-white'
+                  }`}
+                  title="এআই সেটিংস (API Key কনফিগারেশন)"
+                >
+                  <Settings className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMessages([])}
+                  className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition"
+                  title="চ্যাট হিস্ট্রি ক্লিয়ার করুন"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsOpen(false)}
+                  className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition"
+                  title="বন্ধ করুন"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Navigation Tabs */}
+            <div className="flex items-center gap-1.5 mt-3 pt-2 border-t border-white/15 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => { setActiveTab('chat'); setShowSettings(false); }}
+                className={`flex-1 py-1.5 rounded-lg flex items-center justify-center gap-1.5 transition ${
+                  activeTab === 'chat' && !showSettings ? 'bg-white text-[#1B365D] shadow-xs' : 'text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>রুটিন চ্যাট</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setActiveTab('toc'); setShowSettings(false); }}
+                className={`flex-1 py-1.5 rounded-lg flex items-center justify-center gap-1.5 transition ${
+                  activeTab === 'toc' && !showSettings ? 'bg-white text-[#1B365D] shadow-xs' : 'text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>TOC অর্গানাইজার</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setActiveTab('audit'); setShowSettings(false); }}
+                className={`flex-1 py-1.5 rounded-lg flex items-center justify-center gap-1.5 transition ${
+                  activeTab === 'audit' && !showSettings ? 'bg-white text-[#1B365D] shadow-xs' : 'text-slate-300 hover:bg-white/10'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>রুটিন অডিট</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Settings Overlay Drawer */}
+          {showSettings && (
+            <div className="bg-slate-50 border-b border-slate-200 p-4 space-y-3 animate-in fade-in duration-150">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                  <Settings className="w-3.5 h-3.5 text-indigo-600" /> Google Gemini API Key সেটিংস
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowSettings(false)}
+                  className="text-xs text-slate-500 hover:text-slate-700"
+                >
+                  ✕ বন্ধ করুন
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-medium text-slate-600 block">
+                  আপনার Gemini API Key প্রবেশ করান (ব্রাউজারে নিরাপদে সংরক্ষিত থাকে):
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    value={apiKey}
+                    onChange={e => setApiKey(e.target.value)}
+                    placeholder="AIzaSy..."
+                    className="flex-1 text-xs border border-slate-300 rounded-lg px-2.5 py-2 font-mono bg-white focus:outline-hidden focus:ring-1 focus:ring-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveApiKey}
+                    className="px-3.5 py-2 rounded-lg bg-[#1B365D] hover:bg-[#152b4a] text-white text-xs font-bold transition shrink-0"
+                  >
+                    সেভ করুন
+                  </button>
+                </div>
+                {keyStatusMessage && (
+                  <p className="text-[11px] font-medium text-emerald-600">{keyStatusMessage}</p>
+                )}
+              </div>
+
+              <div className="bg-white rounded-lg border border-slate-200 p-2.5 text-[11px] text-slate-600 space-y-1">
+                <div className="font-semibold text-slate-800 flex items-center gap-1">
+                  💡 সম্পূর্ণ ফ্রি API Key কীভাবে পাবেন?
+                </div>
+                <p>
+                  গুগল এআই স্টুডিওতে প্রতিদিন ১৫০০টি রিকোয়েস্ট বিনামূল্যে ব্যবহার করা যায়। নিচের লিঙ্কে গিয়ে ১ মিনিটে ফ্রি কি নিতে পারেন:
+                </p>
+                <a
+                  href="https://aistudio.google.com/app/apikey"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-indigo-600 font-bold hover:underline"
+                >
+                  Get Free Gemini API Key <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 1: ROUTINE CHAT */}
+          {activeTab === 'chat' && !showSettings && (
+            <div className="flex-1 flex flex-col min-h-0 bg-slate-50/70">
+              {/* Message List */}
+              <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
+                {messages.length === 0 && (
+                  <div className="text-center py-6 space-y-3">
+                    <div className="w-12 h-12 rounded-2xl bg-indigo-50 border border-indigo-100 text-indigo-600 flex items-center justify-center mx-auto">
+                      <Sparkles className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <h4 className="font-bold text-sm text-slate-800">বিদ্যাবাড়ী এআই রুটিন অ্যাসিস্ট্যান্ট</h4>
+                      <p className="text-xs text-slate-500 max-w-xs mx-auto mt-1">
+                        আজকের রুটিন, শিক্ষক উপস্থিতি, টপিক বা কনফ্লিক্ট নিয়ে যেকোনো প্রশ্ন বাংলায় জিজ্ঞেস করতে পারেন।
+                      </p>
+                    </div>
+
+                    {/* Quick Prompts */}
+                    <div className="pt-2 text-left space-y-1.5 max-w-sm mx-auto">
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block px-1">
+                        দ্রুত জানার জন্য চাপ দিন:
+                      </span>
+                      {quickPrompts.map((qp, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          onClick={() => handleSendMessage(qp.text)}
+                          className="w-full text-left px-3 py-2 rounded-xl bg-white hover:bg-indigo-50 border border-slate-200/80 hover:border-indigo-200 text-xs text-slate-700 transition flex items-center justify-between group shadow-2xs"
+                        >
+                          <span>{qp.label}</span>
+                          <span className="text-indigo-400 group-hover:translate-x-0.5 transition-transform text-[11px]">→</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {messages.map(msg => (
+                  <div
+                    key={msg.id}
+                    className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
+                  >
+                    <div
+                      className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-xs leading-relaxed shadow-2xs ${
+                        msg.role === 'user'
+                          ? 'bg-[#1B365D] text-white rounded-br-xs'
+                          : 'bg-white border border-slate-200/90 text-slate-800 rounded-bl-xs'
+                      }`}
+                    >
+                      <div className="whitespace-pre-wrap">{msg.text}</div>
+                    </div>
+                    <div className="flex items-center gap-2 mt-1 px-1">
+                      <span className="text-[10px] text-slate-400">{msg.timestamp}</span>
+                      {msg.role === 'model' && (
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(msg.text, msg.id)}
+                          className="text-[10px] text-slate-400 hover:text-slate-600 flex items-center gap-0.5"
+                          title="উত্তর কপি করুন"
+                        >
+                          {copiedId === msg.id ? <Check className="w-2.5 h-2.5 text-emerald-600" /> : <Copy className="w-2.5 h-2.5" />}
+                          <span>{copiedId === msg.id ? 'কপি হয়েছে' : 'কপি'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+
+                {isLoading && (
+                  <div className="flex items-center gap-2 text-xs text-slate-500 bg-white border border-slate-200 px-3.5 py-2.5 rounded-2xl w-fit shadow-2xs">
+                    <Sparkles className="w-3.5 h-3.5 text-indigo-600 animate-spin" />
+                    <span>বিদ্যাবাড়ী এআই চিন্তা করছে ও উত্তর তৈরি করছে...</span>
+                  </div>
+                )}
+                <div ref={messagesEndRef} />
+              </div>
+
+              {/* Chat Input Bar */}
+              <div className="p-3 bg-white border-t border-slate-200 flex items-center gap-2">
+                <input
+                  type="text"
+                  value={inputPrompt}
+                  onChange={e => setInputPrompt(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleSendMessage();
+                    }
+                  }}
+                  placeholder="রুটিন, শিক্ষক বা টপিক সম্পর্কে বাংলায় লিখুন..."
+                  className="flex-1 text-xs border border-slate-200 rounded-xl px-3.5 py-2.5 bg-slate-50 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-[#1B365D]"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleSendMessage()}
+                  disabled={!inputPrompt.trim() || isLoading}
+                  className="w-10 h-10 rounded-xl bg-[#1B365D] hover:bg-[#152b4a] disabled:opacity-50 text-white flex items-center justify-center transition shadow-xs shrink-0 cursor-pointer"
+                  title="পাঠান"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: SMART TOC ORGANIZER */}
+          {activeTab === 'toc' && !showSettings && (
+            <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-50/70">
+              <div className="bg-indigo-50/80 border border-indigo-200 rounded-xl p-3 text-xs text-indigo-900 space-y-1">
+                <div className="font-bold flex items-center gap-1.5">
+                  <BookOpen className="w-4 h-4 text-indigo-700" /> স্মার্ট Table of Contents (TOC) অর্গানাইজার
+                </div>
+                <p className="text-[11px] text-indigo-700 leading-relaxed">
+                  বইয়ের যে কোনো অগোছালো সূচিপত্র বা লেকচার তালিকা পেস্ট করুন। এআই স্বয়ংক্রিয়ভাবে অধ্যায় ও টপিকগুলো বের করে আপনার নির্ধারিত ক্লাসের সংখ্যা অনুযায়ী পারফেক্টলি ভাগ করে দেবে।
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">বইয়ের নাম (Book Title):</label>
+                  <input
+                    type="text"
+                    value={tocBookName}
+                    onChange={e => setTocBookName(e.target.value)}
+                    placeholder="যেমন: BCS মেন্টাল এবিলিটি স্পেশাল"
+                    className="w-full border border-slate-200 rounded-lg px-2.5 py-2 bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">কোর্স নির্বাচন:</label>
+                  <select
+                    value={tocCourseName}
+                    onChange={e => setTocCourseName(e.target.value)}
+                    className="w-full border border-slate-200 rounded-lg px-2.5 py-2 bg-white"
+                  >
+                    {db.courses.map(c => (
+                      <option key={c.courseId} value={c.courseName}>{c.courseName}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">বিষয়ের নাম (Subject):</label>
+                  <input
+                    type="text"
+                    value={tocSubjectName}
+                    onChange={e => setTocSubjectName(e.target.value)}
+                    placeholder="যেমন: গণিত / বাংলা"
+                    className="w-full border border-slate-200 rounded-lg px-2.5 py-2 bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">প্রস্তাবিত ক্লাসের সংখ্যা (Classes):</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={tocProposedClasses}
+                    onChange={e => setTocProposedClasses(Number(e.target.value))}
+                    className="w-full border border-slate-200 rounded-lg px-2.5 py-2 bg-white font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="font-semibold text-xs text-slate-700 block mb-1">
+                  কাঁচা সূচিপত্র বা টপিক টেক্সট পেস্ট করুন (Paste Raw TOC):
+                </label>
+                <textarea
+                  rows={6}
+                  value={tocRawContent}
+                  onChange={e => setTocRawContent(e.target.value)}
+                  placeholder="এখানে বইয়ের পুরো সূচিপত্র বা লেকচার শিটের তালিকা পেস্ট করুন... যেমন:
+অধ্যায় ১: ভাষাগত যৌক্তিক বিচার (পৃষ্ঠা ১-২০)
+অধ্যায় ২: সংখ্যাগত সমস্যা ও অনুপাত
+অধ্যায় ৩: জ্যামিতিক নকশা ও দিকনির্ণয়..."
+                  className="w-full border border-slate-200 rounded-xl p-3 text-xs bg-white focus:outline-hidden focus:ring-2 focus:ring-[#1B365D]"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={handleRunTocOrganizer}
+                disabled={!tocRawContent.trim() || isTocLoading}
+                className="w-full py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-[#1B365D] hover:from-indigo-700 hover:to-[#152b4a] disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition cursor-pointer"
+              >
+                {isTocLoading ? (
+                  <>
+                    <Sparkles className="w-4 h-4 animate-spin text-amber-300" />
+                    <span>এআই বিশ্লেষণ ও ক্লাস ভাগ করছে...</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-4 h-4 text-amber-300" />
+                    <span>এআই দিয়ে সাজান ও {tocProposedClasses}টি ক্লাসে ভাগ করুন</span>
+                  </>
+                )}
+              </button>
+
+              {/* TOC Results Display */}
+              {tocResult && (
+                <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2 shadow-xs">
+                  <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                    <span className="font-bold text-xs text-slate-800 flex items-center gap-1.5">
+                      <Check className="w-3.5 h-3.5 text-emerald-600" /> প্রস্তাবিত সিলেবাস ও লেকচার ডিস্ট্রিবিউশন
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(tocResult);
+                        setCopiedToc(true);
+                        setTimeout(() => setCopiedToc(false), 2000);
+                      }}
+                      className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 flex items-center gap-1"
+                    >
+                      {copiedToc ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedToc ? 'কপি হয়েছে' : 'কপি করুন'}</span>
+                    </button>
+                  </div>
+                  <div className="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed max-h-72 overflow-y-auto font-sans">
+                    {tocResult}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 3: ROUTINE AUDIT */}
+          {activeTab === 'audit' && !showSettings && (
+            <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-50/70">
+              <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3 shadow-xs">
+                <div className="flex items-center gap-2 text-slate-800 font-bold text-xs">
+                  <Layers className="w-4 h-4 text-indigo-600" />
+                  <span>দৈনিক রুটিন অডিট ও হেলথ চেক ({dailyDate})</span>
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  এআই স্বয়ংক্রিয়ভাবে আজকের রুটিনের সব পিরিয়ড ও শিক্ষক অ্যাসাইনমেন্ট স্ক্যান করে সম্ভাব্য কোনো ঘাটতি, মিসিং টপিক বা স্ট্যান্ডবাই ঘাটতি চিহ্নিত করবে।
+                </p>
+
+                <button
+                  type="button"
+                  onClick={handleRunQuickAudit}
+                  className="w-full py-2.5 rounded-xl bg-[#1B365D] hover:bg-[#152b4a] text-white font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
+                >
+                  <Sparkles className="w-4 h-4 text-amber-300" />
+                  <span>আজকের রুটিনের পূর্ণাঙ্গ অডিট রিপোর্ট নিন</span>
+                </button>
+              </div>
+
+              {/* Quick Jump Buttons to tabs */}
+              <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2.5 shadow-xs">
+                <span className="text-[11px] font-bold text-slate-700 block uppercase tracking-wide">
+                  সংশ্লিষ্ট ম্যানেজমেন্টে দ্রুত যান:
+                </span>
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate && onNavigate('daily')}
+                    className="p-2.5 rounded-lg border border-slate-200 hover:bg-sky-50 text-slate-800 font-medium text-left flex items-center justify-between"
+                  >
+                    <span>Daily Routine</span>
+                    <span className="text-sky-600">→</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate && onNavigate('content')}
+                    className="p-2.5 rounded-lg border border-slate-200 hover:bg-sky-50 text-slate-800 font-medium text-left flex items-center justify-between"
+                  >
+                    <span>Content & TOC</span>
+                    <span className="text-sky-600">→</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate && onNavigate('teachers')}
+                    className="p-2.5 rounded-lg border border-slate-200 hover:bg-sky-50 text-slate-800 font-medium text-left flex items-center justify-between"
+                  >
+                    <span>Teacher Availability</span>
+                    <span className="text-sky-600">→</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate && onNavigate('distribution')}
+                    className="p-2.5 rounded-lg border border-slate-200 hover:bg-sky-50 text-slate-800 font-medium text-left flex items-center justify-between"
+                  >
+                    <span>Class Distribution</span>
+                    <span className="text-sky-600">→</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Footer bar */}
+          <div className="bg-slate-100 border-t border-slate-200 px-4 py-2 flex items-center justify-between text-[11px] text-slate-500">
+            <span>বিদ্যাবাড়ী একাডেমি • পাওয়ার্ড বাই Google Gemini Flash</span>
+            <button
+              type="button"
+              onClick={() => setShowSettings(!showSettings)}
+              className="text-indigo-600 hover:underline font-semibold"
+            >
+              {savedKey ? 'API Key কনফিগারড' : 'API Key সেট করুন'}
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

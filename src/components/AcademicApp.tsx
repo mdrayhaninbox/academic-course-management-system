@@ -53,6 +53,7 @@ import TeacherManageModal from '@/components/TeacherManageModal';
 import RoomManageModal from '@/components/RoomManageModal';
 import HelpInfoModal from '@/components/HelpInfoModal';
 import UserGuideTab from '@/components/UserGuideTab';
+import BiddabariAIAssistant from '@/components/BiddabariAIAssistant';
 
 type TabKey =
   | 'dashboard'
@@ -1284,6 +1285,19 @@ export default function AcademicApp({
               <Plus className="w-4 h-4" /> Schedule Class
             </button>
 
+            {/* AI Assistant Button */}
+            <button
+              onClick={() => {
+                const aiBtn = document.querySelector<HTMLButtonElement>('[data-biddabari-ai-trigger="true"]');
+                if (aiBtn) aiBtn.click();
+              }}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-[#1B365D] hover:opacity-95 text-white font-bold shadow-xs hover:shadow-md transition active:scale-95 cursor-pointer"
+              title="বিদ্যাবাড়ী AI অ্যাসিস্ট্যান্ট খুলুন"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-amber-300 animate-pulse" />
+              <span>AI Assistant</span>
+            </button>
+
             {/* Admin Badge & Logout */}
             <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-300 font-semibold shadow-xs">
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
@@ -2420,6 +2434,11 @@ export default function AcademicApp({
           setActiveHelpKey(null);
           setTab('guide');
         }}
+      />
+      <BiddabariAIAssistant
+        db={db}
+        dailyDate={dailyDate}
+        onNavigate={targetTab => setTab(targetTab)}
       />
     </div>
   );
