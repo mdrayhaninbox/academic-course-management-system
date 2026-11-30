@@ -101,7 +101,7 @@ export default function AdminLoginGate({ onLoginSuccess }: AdminLoginGateProps) 
                   autoComplete="username"
                   value={userId}
                   onChange={e => setUserId(e.target.value)}
-                  placeholder="Enter user id (biddabari)"
+                  placeholder="Enter User ID"
                   className="w-full pl-10 pr-4 py-2.5 bg-white/5 border border-white/10 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition"
                 />
               </div>
@@ -121,7 +121,7 @@ export default function AdminLoginGate({ onLoginSuccess }: AdminLoginGateProps) 
                   autoComplete="current-password"
                   value={password}
                   onChange={e => setPassword(e.target.value)}
-                  placeholder="Enter password (@#22#@)"
+                  placeholder="Enter Password"
                   className="w-full pl-10 pr-10 py-2.5 bg-white/5 border border-white/10 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition"
                 />
                 <button
