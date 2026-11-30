@@ -2,8 +2,8 @@
 
 import React, { useMemo, useState } from 'react';
 import {
-  AlertTriangle, ArrowRight, BookOpen, Building2, CalendarCheck, CheckCircle2,
-  GraduationCap, Layers, Printer, RotateCcw, ShieldAlert, UserCheck, Users
+  AlertTriangle, ArrowRight, BookOpen, Building2, Calendar, CalendarCheck, CheckCircle2,
+  Clock, GraduationCap, Layers, Printer, RotateCcw, ShieldAlert, UserCheck, Users, X
 } from 'lucide-react';
 import { AcademicDB, ClassSession, Weekday } from '@/lib/types';
 import { getMonthLabel, getWeekday, validateDatabase } from '@/lib/engine';
@@ -51,6 +51,40 @@ function getTargetDateForWeekday(currentDateStr: string, targetWeekday: Weekday,
 
 import InfoCardButton from '@/components/InfoCardButton';
 
+export interface CourseSpotlightSession {
+  classId: string;
+  courseId: string;
+  courseName: string;
+  periodId: string;
+  periodLabel: string;
+  timeDisplay: string;
+  roomName: string;
+  teacherName: string;
+  subjectName: string;
+  topicId: string;
+  topicTitle: string;
+  topicNo: string;
+  chapterName: string;
+  bookName: string;
+  pageNumber: string;
+  status: ClassSession['classStatus'];
+}
+
+export interface CourseSpotlightItem {
+  courseId: string;
+  courseName: string;
+  teacherName: string;
+  teacherId: string;
+  subjectName: string;
+  subjectId: string;
+  roomName: string;
+  count: number;
+  completedCount: number;
+  primaryTopic: string;
+  allTopics: string[];
+  sessions: CourseSpotlightSession[];
+}
+
 export default function DashboardTab({
   db,
   filteredSessions,
@@ -93,6 +127,7 @@ export default function DashboardTab({
   onOpenHelp?: (key: string) => void;
 }) {
   const [reportCourseId, setReportCourseId] = useState('C01');
+  const [spotlightModalCourse, setSpotlightModalCourse] = useState<CourseSpotlightItem | null>(null);
 
   const handleWeekdaySelect = (targetWeekday: Weekday) => {
     const targetDate = getTargetDateForWeekday(
@@ -109,6 +144,11 @@ export default function DashboardTab({
   const courseMap = useMemo(() => new Map(db.courses.map(c => [c.courseId, c])), [db.courses]);
   const subjectMap = useMemo(() => new Map(db.subjects.map(s => [s.subjectId, s])), [db.subjects]);
   const teacherMap = useMemo(() => new Map(db.teachers.map(t => [t.teacherId, t])), [db.teachers]);
+  const roomMap = useMemo(() => new Map(db.rooms.map(r => [r.roomId, r])), [db.rooms]);
+  const bookMap = useMemo(() => new Map(db.books.map(b => [b.bookId, b])), [db.books]);
+  const chapterMap = useMemo(() => new Map(db.chapters.map(c => [c.chapterId, c])), [db.chapters]);
+  const topicMap = useMemo(() => new Map(db.topics.map(t => [t.topicId, t])), [db.topics]);
+  const periodMap = useMemo(() => new Map((db.setup?.periods || []).map(p => [p.periodId, p])), [db.setup?.periods]);
 
   const metrics = useMemo(() => {
     const active = db.classSessions;
@@ -127,20 +167,102 @@ export default function DashboardTab({
   const todaySummary = useMemo(() => {
     const todayList = db.classSessions.filter(s => s.scheduledDate === dailyDate);
     const done = todayList.filter(s => s.classStatus === 'Completed').length;
-    const byCourse = db.courses
+    const periodRank: Record<string, number> = { P1: 1, P2: 2, P3: 3, P4: 4 };
+
+    const byCourse: CourseSpotlightItem[] = db.courses
       .filter(c => c.courseType === 'Main')
       .map(c => {
-        const list = todayList.filter(s => s.courseId === c.courseId);
-        const first = list[0];
+        const rawList = todayList.filter(s => s.courseId === c.courseId);
+        const sortedSessions = [...rawList].sort((a, b) => (periodRank[a.periodId] || 99) - (periodRank[b.periodId] || 99));
+        const first = sortedSessions[0];
+        const teacherName = first ? teacherMap.get(first.teacherId)?.teacherName || first.teacherId : '—';
+        const teacherId = first?.teacherId || '';
+        const subjectName = first ? subjectMap.get(first.subjectId)?.subjectName || first.subjectId : '—';
+        const subjectId = first?.subjectId || '';
+        const defaultRoom = roomMap.get(first?.roomId || c.defaultRoomId)?.roomName || c.defaultRoomId || 'Room 101';
+        const completedCount = sortedSessions.filter(s => s.classStatus === 'Completed').length;
+
+        const detailedSessions: CourseSpotlightSession[] = sortedSessions.map(s => {
+          const pConfig = periodMap.get(s.periodId);
+          const pLabel = pConfig?.labelBn || `${s.periodId} পিরিয়ড`;
+          const timeStr = (s.startTime && s.endTime)
+            ? `${s.startTime} - ${s.endTime}`
+            : (pConfig ? `${pConfig.startDisplay} - ${pConfig.endDisplay} ${db.setup?.timeMode || 'PM'}` : s.periodId);
+          const room = roomMap.get(s.roomId)?.roomName || s.roomId;
+          const teacher = teacherMap.get(s.teacherId)?.teacherName || s.teacherId;
+          const subject = subjectMap.get(s.subjectId)?.subjectName || s.subjectId;
+          const chapter = chapterMap.get(s.chapterId)?.chapterName || '';
+          const book = bookMap.get(s.bookId)?.bookName || '';
+          const topObj = topicMap.get(s.topicId);
+
+          let topicTitle = '';
+          let topicNo = '';
+          let pageNumber = '';
+
+          if (topObj) {
+            topicNo = topObj.topicNo || '';
+            pageNumber = topObj.pageNumber || '';
+            if (topObj.topicName && topObj.topicName !== 'শিরোনাম') {
+              topicTitle = topObj.topicName;
+            } else if (topObj.topicNo) {
+              topicTitle = topObj.topicNo;
+            } else {
+              topicTitle = topObj.topicName || s.topicId;
+            }
+          } else if (s.topicId === 'PENDING') {
+            topicTitle = 'টপিক নির্ধারণ বাকি (Pending)';
+          } else if (s.topicId) {
+            topicTitle = s.topicId;
+          } else {
+            topicTitle = 'টপিক বরাদ্দ নেই';
+          }
+
+          return {
+            classId: s.classId,
+            courseId: s.courseId,
+            courseName: c.courseName,
+            periodId: s.periodId,
+            periodLabel: pLabel,
+            timeDisplay: timeStr,
+            roomName: room,
+            teacherName: teacher,
+            subjectName: subject,
+            topicId: s.topicId,
+            topicTitle,
+            topicNo,
+            chapterName: chapter,
+            bookName: book,
+            pageNumber,
+            status: s.classStatus
+          };
+        });
+
+        const uniqueTopics = Array.from(new Set(detailedSessions.map(ds => ds.topicTitle).filter(Boolean)));
+        let primaryTopic = 'টপিক নির্ধারণ বাকি';
+        if (uniqueTopics.length > 0) {
+          primaryTopic = uniqueTopics[0];
+        } else if (detailedSessions.length === 0) {
+          primaryTopic = 'আজ কোনো ক্লাস নেই';
+        }
+
         return {
+          courseId: c.courseId,
           courseName: c.courseName,
-          teacherName: first ? teacherMap.get(first.teacherId)?.teacherName || first.teacherId : '—',
-          subjectName: first ? subjectMap.get(first.subjectId)?.subjectName || first.subjectId : '—',
-          count: list.length
+          teacherName,
+          teacherId,
+          subjectName,
+          subjectId,
+          roomName: defaultRoom,
+          count: sortedSessions.length,
+          completedCount,
+          primaryTopic,
+          allTopics: uniqueTopics,
+          sessions: detailedSessions
         };
       });
+
     return { total: todayList.length, done, byCourse };
-  }, [db.classSessions, db.courses, dailyDate, teacherMap, subjectMap]);
+  }, [db.classSessions, db.courses, db.setup, dailyDate, teacherMap, subjectMap, roomMap, bookMap, chapterMap, topicMap, periodMap]);
 
   const subjectReportRows = useMemo(() => {
     return db.subjects
@@ -273,15 +395,63 @@ export default function DashboardTab({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 mt-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 mt-4">
           {todaySummary.byCourse.map(item => (
-            <div key={item.courseName} className="rounded-xl bg-white/10 backdrop-blur border border-white/15 p-3">
-              <div className="flex items-center justify-between text-xs font-bold text-sky-200">
-                <span>{item.courseName}</span>
-                <span className="bg-white/15 px-1.5 py-0.5 rounded text-[10px]">{item.count} cls</span>
+            <div
+              key={item.courseName}
+              onClick={() => setSpotlightModalCourse(item)}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setSpotlightModalCourse(item);
+                }
+              }}
+              className="group cursor-pointer rounded-xl bg-white/10 hover:bg-white/18 active:scale-[0.98] transition-all duration-200 border border-white/15 hover:border-sky-300/60 p-3.5 flex flex-col justify-between hover:shadow-lg focus:outline-hidden focus:ring-2 focus:ring-sky-300 select-none"
+              title={`${item.courseName} - ক্লিক করে আজকের ৪টি ক্লাসের শিডিউল ও টপিক দেখুন`}
+            >
+              <div>
+                <div className="flex items-center justify-between text-xs font-bold text-sky-200">
+                  <span className="group-hover:text-white transition font-bold">{item.courseName}</span>
+                  <span className="bg-white/15 group-hover:bg-sky-400/30 px-2 py-0.5 rounded text-[10px] text-white font-semibold transition">
+                    {item.count} cls
+                  </span>
+                </div>
+                <div className="font-extrabold text-sm text-white mt-1.5 truncate group-hover:text-sky-100 transition">
+                  {item.teacherName}
+                </div>
+                <div className="text-[11px] text-slate-300 truncate font-medium">
+                  {item.subjectName}
+                </div>
+
+                {/* টপিক শো করার সেকশন */}
+                <div className="mt-2.5 pt-2 border-t border-white/15">
+                  <div className="text-[10px] font-bold text-sky-300 flex items-center gap-1">
+                    <BookOpen className="w-3 h-3 text-sky-300 shrink-0" />
+                    <span>আজকের টপিক:</span>
+                  </div>
+                  <div className="text-xs text-white font-medium mt-0.5 line-clamp-2 leading-relaxed" title={item.primaryTopic}>
+                    {item.primaryTopic}
+                  </div>
+                  {item.allTopics.length > 1 && (
+                    <div className="text-[10px] text-sky-200/80 mt-0.5">
+                      +{item.allTopics.length - 1}টি আরও টপিক
+                    </div>
+                  )}
+                </div>
               </div>
-              <div className="font-bold text-sm text-white mt-1 truncate">{item.teacherName}</div>
-              <div className="text-[11px] text-slate-300 truncate">{item.subjectName}</div>
+
+              {/* শিডিউল দেখার বাটন / ইন্ডিকেটর */}
+              <div className="mt-3 pt-2 border-t border-white/10 flex items-center justify-between text-[11px] text-sky-200 group-hover:text-white font-medium transition">
+                <span className="inline-flex items-center gap-1">
+                  <span>{item.count > 0 ? `${item.count}টি ক্লাসের শিডিউল` : 'শিডিউল দেখুন'}</span>
+                  <ArrowRight className="w-3 h-3 transition-transform group-hover:translate-x-0.5" />
+                </span>
+                <span className="text-[10px] bg-white/15 px-1.5 py-0.5 rounded text-white/90 group-hover:bg-white/25">
+                  ক্লিক করুন
+                </span>
+              </div>
             </div>
           ))}
         </div>
@@ -680,6 +850,171 @@ export default function DashboardTab({
           </div>
         </div>
       </div>
+
+      {/* 5. Spotlight Course Day Schedule Modal */}
+      {spotlightModalCourse && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+          onClick={() => setSpotlightModalCourse(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+            onClick={e => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="bg-gradient-to-r from-[#1B365D] via-[#1E3A8A] to-[#0F2342] text-white p-5">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2.5 py-0.5 rounded-md bg-white/20 text-white text-xs font-bold uppercase tracking-wider">
+                      {spotlightModalCourse.courseName}
+                    </span>
+                    <span className="text-xs text-sky-200 flex items-center gap-1">
+                      <Calendar className="w-3.5 h-3.5" />
+                      {dailyDate} ({getWeekday(dailyDate)})
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[11px] font-bold border border-emerald-400/30">
+                      {spotlightModalCourse.count}টি ক্লাস শিডিউল
+                    </span>
+                  </div>
+                  <h3 className="text-lg font-bold text-white mt-2">
+                    {spotlightModalCourse.courseName} — আজকের ৪টি ক্লাসের শিডিউল ও টপিক
+                  </h3>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-200 mt-1.5">
+                    <span>শিক্ষক: <strong className="text-white">{spotlightModalCourse.teacherName}</strong></span>
+                    <span>•</span>
+                    <span>বিষয়: <strong className="text-white">{spotlightModalCourse.subjectName}</strong></span>
+                    <span>•</span>
+                    <span>রুম: <strong className="text-white">{spotlightModalCourse.roomName}</strong></span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSpotlightModalCourse(null)}
+                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition shrink-0"
+                  title="বন্ধ করুন"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Modal Body: List of 4 sessions */}
+            <div className="p-4 sm:p-5 overflow-y-auto space-y-3 flex-1 bg-slate-50/70">
+              {spotlightModalCourse.sessions.length === 0 ? (
+                <div className="text-center py-10 bg-white rounded-xl border border-dashed border-slate-300 p-6">
+                  <p className="text-sm font-semibold text-slate-600">আজকের তারিখে এই কোর্সে কোনো ক্লাস শিডিউল নেই।</p>
+                </div>
+              ) : (
+                spotlightModalCourse.sessions.map((sess, idx) => (
+                  <div
+                    key={sess.classId || idx}
+                    className="bg-white rounded-xl border border-slate-200/90 p-3.5 sm:p-4 shadow-2xs hover:shadow-sm transition"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="px-2.5 py-1 rounded-lg bg-[#1B365D] text-white text-xs font-black tracking-wide">
+                          {sess.periodId}
+                        </span>
+                        <div>
+                          <span className="text-xs font-bold text-slate-800">{sess.periodLabel}</span>
+                          <div className="flex items-center gap-2 text-[11px] text-slate-500 font-medium">
+                            <span className="flex items-center gap-1">
+                              <Clock className="w-3 h-3 text-slate-400" />
+                              {sess.timeDisplay}
+                            </span>
+                            <span>•</span>
+                            <span className="flex items-center gap-1">
+                              <Building2 className="w-3 h-3 text-slate-400" />
+                              {sess.roomName}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                          sess.status === 'Completed' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
+                          sess.status === 'Cancelled' ? 'bg-rose-50 text-rose-700 border-rose-200' :
+                          'bg-sky-50 text-sky-700 border-sky-200'
+                        }`}>
+                          {sess.status}
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-400">
+                          {sess.classId}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Topic & Details */}
+                    <div className="mt-3 bg-slate-50 rounded-lg p-2.5 border border-slate-100">
+                      <div className="flex items-start gap-2">
+                        <BookOpen className="w-4 h-4 text-[#1B365D] shrink-0 mt-0.5" />
+                        <div className="flex-1 min-w-0">
+                          <div className="text-xs font-semibold text-slate-900 flex flex-wrap items-center gap-1.5">
+                            <span className="text-slate-500 text-[11px]">টপিক:</span>
+                            <span className="text-[#1B365D] font-bold">{sess.topicTitle}</span>
+                            {sess.topicNo && sess.topicNo !== sess.topicTitle && (
+                              <span className="text-[10px] bg-slate-200 text-slate-700 px-1.5 py-0.5 rounded font-mono">
+                                {sess.topicNo}
+                              </span>
+                            )}
+                          </div>
+                          {(sess.chapterName || sess.bookName) && (
+                            <div className="text-[11px] text-slate-500 mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                              {sess.chapterName && <span>অধ্যায়: <span className="text-slate-700">{sess.chapterName}</span></span>}
+                              {sess.bookName && <span>বই: <span className="text-slate-700">{sess.bookName}</span></span>}
+                              {sess.pageNumber && <span>পৃষ্ঠা: <span className="text-slate-700">{sess.pageNumber}</span></span>}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Teacher & Subject footer of session */}
+                    <div className="mt-2.5 flex items-center justify-between text-xs text-slate-600">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] text-slate-400">শিক্ষক:</span>
+                        <span className="font-semibold text-slate-800">{sess.teacherName}</span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] text-slate-400">বিষয়:</span>
+                        <span className="font-medium text-slate-700">{sess.subjectName}</span>
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="bg-white border-t border-slate-200 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-slate-500 hidden sm:block">
+                💡 <span className="font-medium">১-শিক্ষক কোর্স-ডে ব্লক নীতি অনুযায়ী এই কোর্সের আজকের সব ক্লাস একই শিক্ষক পরিচালনা করবেন।</span>
+              </div>
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSpotlightModalCourse(null);
+                    onNavigate('daily');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1B365D] hover:bg-[#152b4a] text-white text-xs font-bold transition shadow-xs"
+                >
+                  <Printer className="w-3.5 h-3.5" /> Daily Routine ট্যাবে বিস্তারিত দেখুন
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSpotlightModalCourse(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition"
+                >
+                  বন্ধ করুন
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
