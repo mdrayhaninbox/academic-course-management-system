@@ -3,7 +3,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Calendar, CheckCircle2, ChevronLeft, ChevronRight, Edit3,
-  FileSpreadsheet, Grid, List, Printer, Users
+  FileSpreadsheet, Grid, List, Plus, Printer, Users
 } from 'lucide-react';
 import { AcademicDB, ClassSession } from '@/lib/types';
 import { exportSingleSheetXlsx } from '@/lib/excelSync';
@@ -47,7 +47,8 @@ export default function DailyRoutineTab({
   setDailyDate,
   onToggleStatus,
   onBulkCourseComplete,
-  onOpenEditModal
+  onOpenEditModal,
+  onOpenCreateModal
 }: {
   db: AcademicDB;
   dailyDate: string;
@@ -55,6 +56,7 @@ export default function DailyRoutineTab({
   onToggleStatus: (classId: string, nextStatus: ClassSession['classStatus']) => void;
   onBulkCourseComplete: (courseId: string, date: string) => void;
   onOpenEditModal: (session: ClassSession) => void;
+  onOpenCreateModal?: () => void;
 }) {
   const [viewMode, setViewMode] = useState<'grid' | 'list' | 'printPreview'>('grid');
   const [courseFilter, setCourseFilter] = useState<string>('All');
@@ -183,6 +185,15 @@ export default function DailyRoutineTab({
                 <Printer className="w-3.5 h-3.5" /> A4 Print Preview
               </button>
             </div>
+
+            {onOpenCreateModal && (
+              <button
+                onClick={onOpenCreateModal}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold shadow-xs transition hover:shadow-sm"
+              >
+                <Plus className="w-3.5 h-3.5" /> + Schedule Class Today
+              </button>
+            )}
 
             <button
               onClick={handleExportDailyXlsx}
@@ -341,16 +352,45 @@ export default function DailyRoutineTab({
                               <div className="text-[10px] text-slate-500 line-clamp-2" title={chap?.chapterName || ''}>
                                 {chap ? `${chap.chapterNo}: ${chap.chapterName}` : (bookMap.get(s.bookId)?.bookName || s.bookId)}
                               </div>
-                              <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-200">
-                                <button
-                                  onClick={() => onToggleStatus(s.classId, s.classStatus === 'Completed' ? 'Planned' : 'Completed')}
-                                  className="flex items-center gap-1 px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold"
-                                >
-                                  <CheckCircle2 className="w-3 h-3" /> {s.classStatus === 'Completed' ? 'Undo' : 'Complete'}
-                                </button>
+                              <div className="flex items-center justify-between gap-1 pt-1.5 border-t border-slate-200 text-[10px]">
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    title="Mark Completed"
+                                    onClick={() => onToggleStatus(s.classId, 'Completed')}
+                                    className={`px-1.5 py-0.5 rounded font-bold transition ${
+                                      s.classStatus === 'Completed'
+                                        ? 'bg-emerald-600 text-white'
+                                        : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200'
+                                    }`}
+                                  >
+                                    ✓ Done
+                                  </button>
+                                  <button
+                                    title="Mark Planned"
+                                    onClick={() => onToggleStatus(s.classId, 'Planned')}
+                                    className={`px-1.5 py-0.5 rounded font-bold transition ${
+                                      s.classStatus === 'Planned'
+                                        ? 'bg-sky-600 text-white'
+                                        : 'bg-sky-50 text-sky-700 hover:bg-sky-100 border border-sky-200'
+                                    }`}
+                                  >
+                                    Plan
+                                  </button>
+                                  <button
+                                    title="Mark Cancelled"
+                                    onClick={() => onToggleStatus(s.classId, 'Cancelled')}
+                                    className={`px-1.5 py-0.5 rounded font-bold transition ${
+                                      s.classStatus === 'Cancelled'
+                                        ? 'bg-rose-600 text-white'
+                                        : 'bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200'
+                                    }`}
+                                  >
+                                    ✕
+                                  </button>
+                                </div>
                                 <button
                                   onClick={() => onOpenEditModal(s)}
-                                  className="flex items-center gap-1 px-2 py-1 rounded bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-[10px] font-semibold"
+                                  className="flex items-center gap-1 px-2 py-0.5 rounded bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-semibold"
                                 >
                                   <Edit3 className="w-3 h-3" /> Edit
                                 </button>
@@ -418,16 +458,43 @@ export default function DailyRoutineTab({
                       </span>
                     </td>
                     <td className="p-2 text-center">
-                      <div className="flex items-center justify-center gap-1.5">
+                      <div className="flex items-center justify-center gap-1 text-[11px]">
                         <button
-                          onClick={() => onToggleStatus(s.classId, s.classStatus === 'Completed' ? 'Planned' : 'Completed')}
-                          className="px-2 py-1 rounded bg-emerald-50 text-emerald-700 hover:bg-emerald-100 font-semibold border border-emerald-200"
+                          title="Mark Completed"
+                          onClick={() => onToggleStatus(s.classId, 'Completed')}
+                          className={`px-2 py-0.5 rounded font-bold transition ${
+                            s.classStatus === 'Completed'
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200'
+                          }`}
                         >
-                          {s.classStatus === 'Completed' ? 'Undo' : 'Done'}
+                          ✓ Done
+                        </button>
+                        <button
+                          title="Mark Planned"
+                          onClick={() => onToggleStatus(s.classId, 'Planned')}
+                          className={`px-2 py-0.5 rounded font-bold transition ${
+                            s.classStatus === 'Planned'
+                              ? 'bg-sky-600 text-white'
+                              : 'bg-sky-50 text-sky-700 hover:bg-sky-100 border border-sky-200'
+                          }`}
+                        >
+                          Plan
+                        </button>
+                        <button
+                          title="Mark Cancelled"
+                          onClick={() => onToggleStatus(s.classId, 'Cancelled')}
+                          className={`px-2 py-0.5 rounded font-bold transition ${
+                            s.classStatus === 'Cancelled'
+                              ? 'bg-rose-600 text-white'
+                              : 'bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200'
+                          }`}
+                        >
+                          ✕
                         </button>
                         <button
                           onClick={() => onOpenEditModal(s)}
-                          className="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold"
+                          className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold ml-1"
                         >
                           Edit
                         </button>

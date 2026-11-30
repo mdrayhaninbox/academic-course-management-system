@@ -5,7 +5,8 @@ import {
   LayoutDashboard, Calendar, CalendarDays, ClipboardCheck, Layers,
   Users, BookOpen, BookMarked, Building2, AlertTriangle, HelpCircle,
   Download, Printer, RotateCcw, CheckCircle2, Search, ShieldAlert,
-  Cloud, LogIn, LogOut, Lock, FileSpreadsheet, Upload, Sliders, Menu, X, Edit3
+  Cloud, LogIn, LogOut, Lock, FileSpreadsheet, Upload, Sliders, Menu, X, Edit3,
+  Plus, Trash2, CheckSquare, Square, ShieldCheck, Sparkles, Filter, MoreHorizontal, UserPlus, UserCheck
 } from 'lucide-react';
 import {
   createUserWithEmailAndPassword,
@@ -16,7 +17,7 @@ import {
   type User
 } from 'firebase/auth';
 import {
-  AcademicDB, AvailCode, Book, Chapter, ClassSession, Course, Holiday, SetupConfig, TopicItem, Weekday
+  AcademicDB, AvailCode, Book, Chapter, ClassSession, Course, Holiday, Room, SetupConfig, Teacher, TopicItem, Weekday
 } from '@/lib/types';
 import { exportToCSV, exportToJSON, validateDatabase } from '@/lib/engine';
 import { exportAcademicWorkbookXlsx, exportSingleSheetXlsx, type ExcelImportPreview } from '@/lib/excelSync';
@@ -46,6 +47,10 @@ import DashboardTab from '@/components/DashboardTab';
 import DailyRoutineTab from '@/components/DailyRoutineTab';
 import CourseContentTab from '@/components/CourseContentTab';
 import SessionActionModal from '@/components/SessionActionModal';
+import AuthModal from '@/components/AuthModal';
+import CreateSessionModal from '@/components/CreateSessionModal';
+import TeacherManageModal from '@/components/TeacherManageModal';
+import RoomManageModal from '@/components/RoomManageModal';
 
 type TabKey =
   | 'dashboard'
@@ -91,6 +96,16 @@ export default function AcademicApp({
   const [weeklyViewMode, setWeeklyViewMode] = useState<'grid' | 'list'>('grid');
   const [exportingExcel, setExportingExcel] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
+
+  // Modals & Enhanced Features State
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [createSessionModalOpen, setCreateSessionModalOpen] = useState(false);
+  const [teacherModalOpen, setTeacherModalOpen] = useState(false);
+  const [editingTeacher, setEditingTeacher] = useState<Teacher | null>(null);
+  const [roomModalOpen, setRoomModalOpen] = useState(false);
+  const [editingRoom, setEditingRoom] = useState<Room | null>(null);
+  const [selectedSessionIds, setSelectedSessionIds] = useState<Set<string>>(new Set());
+  const [globalSearch, setGlobalSearch] = useState('');
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -242,7 +257,8 @@ export default function AcademicApp({
   // Actions (Authenticated -> Firebase Firestore Real-Time Sync)
   const requireSignedIn = (): User | null => {
     if (!user) {
-      setAuthError('Sign in required: Public viewers are Read-Only. Please sign in from the sidebar to edit and save to Firebase.');
+      setAuthError('Administrator sign in required to perform edits and save to Firebase Cloud.');
+      setAuthModalOpen(true);
       return null;
     }
     return user;
@@ -729,6 +745,244 @@ export default function AcademicApp({
     }
   };
 
+  // Class Session Creation & Deletion
+  const handleCreateSession = (newSession: ClassSession) => {
+    const activeUser = requireSignedIn();
+    if (!activeUser) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const logEntry = {
+      changeId: `AUD-NEW-${Date.now()}`,
+      classId: newSession.classId,
+      oldValue: 'None',
+      newValue: `${newSession.scheduledDate} ${newSession.periodId} ${newSession.courseId} ${newSession.teacherId}`,
+      changedField: 'Class Creation',
+      modifiedBy: activeUser.email || 'Web Admin',
+      modificationDate: today,
+      reason: 'Scheduled via Web Console'
+    };
+
+    updateDb(prev => ({
+      ...prev,
+      classSessions: [newSession, ...prev.classSessions],
+      auditLog: [logEntry, ...prev.auditLog]
+    }));
+
+    saveSessionEditToCloud(newSession, activeUser).catch(() => {});
+    appendAuditLogToCloud(logEntry, activeUser).catch(() => {});
+    showToast(`Class session ${newSession.classId} scheduled successfully!`);
+  };
+
+  const handleDeleteSession = (classId: string) => {
+    const activeUser = requireSignedIn();
+    if (!activeUser) return;
+    if (!window.confirm(`Are you sure you want to delete session ${classId}?`)) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const logEntry = {
+      changeId: `AUD-DEL-${Date.now()}`,
+      classId,
+      oldValue: 'Active Session',
+      newValue: 'Deleted',
+      changedField: 'Session Deletion',
+      modifiedBy: activeUser.email || 'Web Admin',
+      modificationDate: today,
+      reason: 'Deleted via Web Console'
+    };
+
+    updateDb(prev => ({
+      ...prev,
+      classSessions: prev.classSessions.filter(s => s.classId !== classId),
+      auditLog: [logEntry, ...prev.auditLog]
+    }));
+
+    showToast(`Session ${classId} deleted successfully!`);
+  };
+
+  // Faculty CRUD Handlers
+  const handleSaveTeacher = (teacher: Teacher, isNew: boolean) => {
+    const activeUser = requireSignedIn();
+    if (!activeUser) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const logEntry = {
+      changeId: `AUD-TCH-${Date.now()}`,
+      classId: teacher.teacherId,
+      oldValue: isNew ? 'None' : 'Existing Profile',
+      newValue: teacher.teacherName,
+      changedField: isNew ? 'New Faculty' : 'Faculty Update',
+      modifiedBy: activeUser.email || 'Web Admin',
+      modificationDate: today,
+      reason: isNew ? 'Added new faculty member' : 'Updated faculty profile'
+    };
+
+    updateDb(prev => {
+      let nextTeachers: Teacher[];
+      let nextAvail = prev.availability;
+      if (isNew) {
+        nextTeachers = [...prev.teachers, teacher];
+        nextAvail = [
+          ...prev.availability,
+          {
+            availId: `AV-${teacher.teacherId}`,
+            teacherId: teacher.teacherId,
+            teacherName: teacher.teacherName,
+            Saturday: 'OK',
+            Sunday: 'OK',
+            Monday: 'OK',
+            Tuesday: 'OK',
+            Wednesday: 'OK',
+            Thursday: 'OK',
+            Friday: 'OK',
+            verificationStatus: 'Verified',
+            sourceReference: 'Web Console Admin'
+          }
+        ];
+      } else {
+        nextTeachers = prev.teachers.map(t => (t.teacherId === teacher.teacherId ? teacher : t));
+        nextAvail = prev.availability.map(a => (a.teacherId === teacher.teacherId ? { ...a, teacherName: teacher.teacherName } : a));
+      }
+      return {
+        ...prev,
+        teachers: nextTeachers,
+        availability: nextAvail,
+        auditLog: [logEntry, ...prev.auditLog]
+      };
+    });
+
+    showToast(`Faculty member ${teacher.teacherName} saved!`);
+  };
+
+  const handleDeleteTeacher = (teacherId: string) => {
+    const activeUser = requireSignedIn();
+    if (!activeUser) return;
+    const sessionCount = db.classSessions.filter(s => s.teacherId === teacherId && s.classStatus !== 'Cancelled').length;
+    if (sessionCount > 0) {
+      if (!window.confirm(`Warning: Teacher ${teacherId} has ${sessionCount} active classes assigned. Are you sure you want to remove this teacher?`)) return;
+    }
+    updateDb(prev => ({
+      ...prev,
+      teachers: prev.teachers.filter(t => t.teacherId !== teacherId),
+      availability: prev.availability.filter(a => a.teacherId !== teacherId)
+    }));
+    showToast(`Teacher ${teacherId} removed.`);
+  };
+
+  // Classroom CRUD Handlers
+  const handleSaveRoom = (room: Room, isNew: boolean) => {
+    const activeUser = requireSignedIn();
+    if (!activeUser) return;
+    updateDb(prev => {
+      const nextRooms = isNew
+        ? [...prev.rooms, room]
+        : prev.rooms.map(r => (r.roomId === room.roomId ? room : r));
+      return {
+        ...prev,
+        rooms: nextRooms
+      };
+    });
+    showToast(`Classroom ${room.roomName} saved!`);
+  };
+
+  const handleDeleteRoom = (roomId: string) => {
+    const activeUser = requireSignedIn();
+    if (!activeUser) return;
+    updateDb(prev => ({
+      ...prev,
+      rooms: prev.rooms.filter(r => r.roomId !== roomId)
+    }));
+    showToast(`Room ${roomId} removed.`);
+  };
+
+  // Batch Session Operations
+  const handleBatchStatus = (status: ClassSession['classStatus']) => {
+    const activeUser = requireSignedIn();
+    if (!activeUser) return;
+    if (selectedSessionIds.size === 0) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const touched: ClassSession[] = [];
+
+    updateDb(prev => {
+      const nextSessions = prev.classSessions.map(s => {
+        if (selectedSessionIds.has(s.classId)) {
+          const u = {
+            ...s,
+            classStatus: status,
+            completionDate: status === 'Completed' ? today : s.completionDate,
+            lastModifiedDate: today
+          };
+          touched.push(u);
+          return u;
+        }
+        return s;
+      });
+      return { ...prev, classSessions: nextSessions };
+    });
+
+    if (touched.length > 0) {
+      applyBatchSessionEditsToCloud(touched, activeUser).catch(() => {});
+    }
+    showToast(`Marked ${selectedSessionIds.size} classes as ${status}!`);
+    setSelectedSessionIds(new Set());
+  };
+
+  const handleBatchTeacher = (newTeacherId: string) => {
+    const activeUser = requireSignedIn();
+    if (!activeUser) return;
+    if (selectedSessionIds.size === 0 || !newTeacherId) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const touched: ClassSession[] = [];
+
+    updateDb(prev => {
+      const nextSessions = prev.classSessions.map(s => {
+        if (selectedSessionIds.has(s.classId)) {
+          const u = {
+            ...s,
+            teacherId: newTeacherId,
+            lastModifiedDate: today
+          };
+          touched.push(u);
+          return u;
+        }
+        return s;
+      });
+      return { ...prev, classSessions: nextSessions };
+    });
+
+    if (touched.length > 0) {
+      applyBatchSessionEditsToCloud(touched, activeUser).catch(() => {});
+    }
+    showToast(`Reassigned ${selectedSessionIds.size} classes to ${teacherMap.get(newTeacherId)?.teacherName || newTeacherId}!`);
+    setSelectedSessionIds(new Set());
+  };
+
+  const handleBatchRoom = (newRoomId: string) => {
+    const activeUser = requireSignedIn();
+    if (!activeUser) return;
+    if (selectedSessionIds.size === 0 || !newRoomId) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const touched: ClassSession[] = [];
+
+    updateDb(prev => {
+      const nextSessions = prev.classSessions.map(s => {
+        if (selectedSessionIds.has(s.classId)) {
+          const u = {
+            ...s,
+            roomId: newRoomId,
+            lastModifiedDate: today
+          };
+          touched.push(u);
+          return u;
+        }
+        return s;
+      });
+      return { ...prev, classSessions: nextSessions };
+    });
+
+    if (touched.length > 0) {
+      applyBatchSessionEditsToCloud(touched, activeUser).catch(() => {});
+    }
+    showToast(`Reassigned ${selectedSessionIds.size} classes to Room ${newRoomId}!`);
+    setSelectedSessionIds(new Set());
+  };
+
   const handleFullExcelExport = async () => {
     setExportingExcel(true);
     try {
@@ -959,137 +1213,112 @@ export default function AcademicApp({
             </div>
           ))}
         </nav>
-        <div className="p-3 border-t border-white/15 space-y-2.5 text-xs">
-          {/* Firebase Cloud Sync & Admin Auth */}
-          <div className="rounded-lg bg-white/10 p-2.5 space-y-2">
-            <div className="flex items-center justify-between gap-1">
-              <span className="flex items-center gap-1.5 font-semibold text-sky-200">
-                <Cloud className="w-3.5 h-3.5" /> Firebase Sync
+        {/* Sidebar Footer with Status & Reset */}
+        <div className="p-3 border-t border-white/10 space-y-2 text-xs">
+          {/* Quick Stats Pill */}
+          <div className="rounded-xl bg-white/5 border border-white/10 p-2.5 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-slate-400">Total Classes</span>
+              <span className="font-bold text-white">{db.classSessions.length.toLocaleString()}</span>
+            </div>
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-slate-400">Verified Faculty</span>
+              <span className="font-bold text-emerald-400">{db.teachers.length} Members</span>
+            </div>
+            <div className="flex items-center justify-between text-[11px] pt-1 border-t border-white/10">
+              <span className="text-slate-400 flex items-center gap-1">
+                <Cloud className="w-3 h-3 text-sky-400" /> Cloud Sync
               </span>
-              <span
-                className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                  cloudStatus === 'synced'
-                    ? 'bg-emerald-500/25 text-emerald-200'
-                    : cloudStatus === 'error'
-                    ? 'bg-amber-500/30 text-amber-100'
-                    : 'bg-sky-500/25 text-sky-100'
-                }`}
-              >
-                {cloudStatus === 'synced' ? 'LIVE' : cloudStatus === 'error' ? 'LOCAL' : 'INIT'}
+              <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                cloudStatus === 'synced' ? 'text-emerald-300' : 'text-amber-300'
+              }`}>
+                {cloudStatus === 'synced' ? '● Live' : '○ Local'}
               </span>
             </div>
-            <div className="text-[11px] text-slate-200 leading-snug">{cloudMsg}</div>
-
-            {authLoading ? (
-              <div className="text-[11px] text-slate-300">Checking auth...</div>
-            ) : user ? (
-              <div className="space-y-1.5 pt-1 border-t border-white/15">
-                <div className="text-[11px] text-emerald-200 font-semibold truncate" title={user.email || user.uid}>
-                  Admin: {user.email || user.displayName || user.uid}
-                </div>
-                <button
-                  onClick={handleSignOut}
-                  className="w-full flex items-center justify-center gap-1 bg-white/15 hover:bg-white/25 py-1 rounded text-[11px] font-semibold"
-                >
-                  <LogOut className="w-3 h-3" /> Sign Out
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-1.5 pt-1 border-t border-white/15">
-                <div className="flex items-center gap-1 text-[11px] text-amber-200">
-                  <Lock className="w-3 h-3 shrink-0" /> Read-Only (Sign in to edit)
-                </div>
-                <button
-                  onClick={handleGoogleSignIn}
-                  className="w-full flex items-center justify-center gap-1 bg-emerald-500 hover:bg-emerald-600 text-white py-1.5 rounded font-semibold"
-                >
-                  <LogIn className="w-3.5 h-3.5" /> Sign in with Google
-                </button>
-                <button
-                  onClick={() => setShowEmailForm(v => !v)}
-                  className="w-full text-center text-[11px] text-sky-200 hover:underline"
-                >
-                  {showEmailForm ? 'Hide Email Form' : 'Use Email / Password'}
-                </button>
-                {showEmailForm && (
-                  <div className="space-y-1.5 pt-1">
-                    <input
-                      type="email"
-                      value={emailInput}
-                      onChange={e => setEmailInput(e.target.value)}
-                      placeholder="Admin email"
-                      className="w-full px-2 py-1 rounded text-slate-900 bg-white text-[11px]"
-                    />
-                    <input
-                      type="password"
-                      value={passwordInput}
-                      onChange={e => setPasswordInput(e.target.value)}
-                      placeholder="Password"
-                      className="w-full px-2 py-1 rounded text-slate-900 bg-white text-[11px]"
-                    />
-                    <div className="flex gap-1">
-                      <button
-                        onClick={() => handleEmailAuth('signin')}
-                        className="flex-1 bg-sky-500 hover:bg-sky-600 text-white py-1 rounded text-[11px] font-semibold"
-                      >
-                        Sign In
-                      </button>
-                      <button
-                        onClick={() => handleEmailAuth('signup')}
-                        className="flex-1 bg-white/20 hover:bg-white/30 text-white py-1 rounded text-[11px] font-semibold"
-                      >
-                        Register
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
           </div>
 
           <button
             onClick={() => exportToJSON('academic_db_export.json', db)}
-            className="w-full flex items-center justify-center gap-1.5 bg-white/10 hover:bg-white/20 py-1.5 rounded text-white font-medium"
+            className="w-full flex items-center justify-center gap-1.5 bg-white/10 hover:bg-white/15 py-2 rounded-xl text-white font-medium transition text-xs"
           >
-            <Download className="w-3.5 h-3.5" /> Export Full JSON
+            <Download className="w-3.5 h-3.5" /> Export DB (JSON)
           </button>
           <button
             onClick={() => {
-              localStorage.removeItem('ams_db_override_v2');
-              onReset();
+              if (window.confirm('Reset all changes back to initial Excel database?')) {
+                localStorage.removeItem('ams_db_override_v2');
+                onReset();
+              }
             }}
-            className="w-full flex items-center justify-center gap-1.5 bg-rose-500/20 hover:bg-rose-500/30 py-1.5 rounded text-rose-100 font-medium"
+            className="w-full flex items-center justify-center gap-1.5 bg-rose-500/15 hover:bg-rose-500/25 py-2 rounded-xl text-rose-200 font-medium transition text-xs"
           >
-            <RotateCcw className="w-3.5 h-3.5" /> Reset to Synced Excel DB
+            <RotateCcw className="w-3.5 h-3.5" /> Reset to Master Excel
           </button>
         </div>
       </aside>
 
       {/* Main Content */}
       <main className="flex-1 flex flex-col min-w-0 overflow-x-hidden">
-        {/* Sticky Top Command & Excel Sync Bar */}
-        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 px-4 lg:px-6 py-3 flex flex-wrap items-center justify-between gap-3 no-print">
-          <div>
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">6-Month Academic Management Console</div>
-            <h2 className="text-base sm:text-lg font-bold text-[#1B365D]">{activeTabLabel}</h2>
+        {/* Sticky Top Command & Action Bar */}
+        <header className="sticky top-0 z-30 bg-white/85 backdrop-blur-md border-b border-slate-200/80 px-4 lg:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 no-print">
+          <div className="flex items-center gap-3">
+            <div>
+              <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-600 flex items-center gap-1">
+                <Sparkles className="w-3 h-3" /> Biddabari Academic Suite
+              </div>
+              <h2 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">{activeTabLabel}</h2>
+            </div>
           </div>
+
+          {/* Action Toolbar */}
           <div className="flex flex-wrap items-center gap-2 text-xs">
+            {/* Quick Action: Schedule Class Button */}
+            <button
+              onClick={() => setCreateSessionModalOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-indigo-700 hover:from-indigo-700 hover:to-indigo-800 text-white font-bold shadow-xs hover:shadow-md transition active:scale-95"
+            >
+              <Plus className="w-4 h-4" /> Schedule Class
+            </button>
+
+            {/* Auth / Admin Profile Pill */}
+            <button
+              onClick={() => setAuthModalOpen(true)}
+              className={`flex items-center gap-2 px-3 py-2 rounded-xl border font-semibold transition ${
+                user
+                  ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                  : 'bg-slate-100 text-slate-700 border-slate-300 hover:bg-slate-200'
+              }`}
+            >
+              {user ? (
+                <>
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                  <span className="max-w-[130px] truncate">Admin: {user.email?.split('@')[0] || 'Logged In'}</span>
+                </>
+              ) : (
+                <>
+                  <Lock className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Guest (Read-Only)</span>
+                </>
+              )}
+            </button>
+
+            {/* Import / Export / Print */}
             <button
               onClick={() => setImportModalOpen(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#1B365D]/30 bg-sky-50 hover:bg-sky-100 text-[#1B365D] font-semibold transition"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold transition"
             >
-              <Upload className="w-3.5 h-3.5" /> Import Excel (.xlsx)
+              <Upload className="w-3.5 h-3.5 text-slate-500" /> Import .xlsx
             </button>
             <button
               disabled={exportingExcel}
               onClick={handleFullExcelExport}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold shadow-xs transition"
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold shadow-xs transition"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5" /> {exportingExcel ? 'Exporting...' : 'Export Excel (.xlsx)'}
+              <FileSpreadsheet className="w-3.5 h-3.5" /> {exportingExcel ? 'Exporting...' : 'Export .xlsx'}
             </button>
             <button
               onClick={() => window.print()}
-              className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold transition"
+              className="hidden sm:flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold transition"
             >
               <Printer className="w-3.5 h-3.5" /> Print
             </button>
@@ -1165,6 +1394,7 @@ export default function AcademicApp({
             onToggleStatus={handleStatusChange}
             onBulkCourseComplete={handleBulkCourseComplete}
             onOpenEditModal={s => setEditingSession(s)}
+            onOpenCreateModal={() => setCreateSessionModalOpen(true)}
           />
         )}
 
@@ -1293,10 +1523,19 @@ export default function AcademicApp({
 
         {/* CLASS SESSIONS & TRACKER TAB */}
         {tab === 'sessions' && (
-          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-bold text-[#1B365D] text-base">Central Class Sessions (কেন্দ্রীয় ক্লাস ডেটাবেজ — {searchedSessions.length} Rows)</h2>
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div>
+                <h2 className="font-bold text-[#1B365D] text-base">Central Class Sessions ({searchedSessions.length.toLocaleString()} Classes)</h2>
+                <p className="text-xs text-slate-500">Live academic operations database with multi-field inline editing & batch actions</p>
+              </div>
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => setCreateSessionModalOpen(true)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-xs"
+                >
+                  <Plus className="w-3.5 h-3.5" /> + Schedule Class
+                </button>
                 <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 bg-slate-100 px-2.5 py-1.5 rounded-lg cursor-pointer">
                   <input
                     type="checkbox"
@@ -1311,7 +1550,7 @@ export default function AcademicApp({
                     value={sessSearch}
                     onChange={e => { setSessSearch(e.target.value); setSessPage(0); }}
                     placeholder="Search ID, date, course, teacher..."
-                    className="pl-8 pr-3 py-1.5 border rounded-lg text-xs w-64"
+                    className="pl-8 pr-3 py-1.5 border border-slate-200 rounded-lg text-xs w-60"
                   />
                 </div>
                 <button
@@ -1328,10 +1567,87 @@ export default function AcademicApp({
                 </button>
               </div>
             </div>
+
+            {/* Batch Operations Bar */}
+            {selectedSessionIds.size > 0 && (
+              <div className="bg-gradient-to-r from-indigo-50 via-sky-50 to-indigo-50 border border-indigo-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2.5 text-xs animate-in fade-in">
+                <div className="flex items-center gap-2">
+                  <span className="font-extrabold text-indigo-900 bg-indigo-200/80 px-2.5 py-1 rounded-md">
+                    {selectedSessionIds.size} Selected
+                  </span>
+                  <span className="text-slate-700 font-medium">Batch Operations:</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    onClick={() => handleBatchStatus('Completed')}
+                    className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold"
+                  >
+                    ✓ Mark Completed
+                  </button>
+                  <button
+                    onClick={() => handleBatchStatus('Planned')}
+                    className="px-2.5 py-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-lg font-bold"
+                  >
+                    Mark Planned
+                  </button>
+                  <button
+                    onClick={() => handleBatchStatus('Cancelled')}
+                    className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold"
+                  >
+                    Mark Cancelled
+                  </button>
+                  <select
+                    onChange={e => {
+                      if (e.target.value) handleBatchTeacher(e.target.value);
+                      e.target.value = '';
+                    }}
+                    className="border border-indigo-300 rounded-lg px-2 py-1.5 bg-white font-semibold text-slate-700 text-xs"
+                  >
+                    <option value="">Reassign Teacher...</option>
+                    {db.teachers.map(t => <option key={t.teacherId} value={t.teacherId}>{t.teacherName}</option>)}
+                  </select>
+                  <select
+                    onChange={e => {
+                      if (e.target.value) handleBatchRoom(e.target.value);
+                      e.target.value = '';
+                    }}
+                    className="border border-indigo-300 rounded-lg px-2 py-1.5 bg-white font-semibold text-slate-700 text-xs"
+                  >
+                    <option value="">Reassign Room...</option>
+                    {db.rooms.map(r => <option key={r.roomId} value={r.roomId}>{r.roomName}</option>)}
+                  </select>
+                  <button
+                    onClick={() => setSelectedSessionIds(new Set())}
+                    className="px-2.5 py-1.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-lg font-semibold"
+                  >
+                    Clear Selection
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
                   <tr className="bg-[#1B365D] text-white">
+                    <th className="p-2 text-center w-8">
+                      <input
+                        type="checkbox"
+                        checked={
+                          searchedSessions.slice(sessPage * 50, sessPage * 50 + 50).length > 0 &&
+                          searchedSessions.slice(sessPage * 50, sessPage * 50 + 50).every(s => selectedSessionIds.has(s.classId))
+                        }
+                        onChange={e => {
+                          const pageIds = searchedSessions.slice(sessPage * 50, sessPage * 50 + 50).map(s => s.classId);
+                          setSelectedSessionIds(prev => {
+                            const next = new Set(prev);
+                            if (e.target.checked) pageIds.forEach(id => next.add(id));
+                            else pageIds.forEach(id => next.delete(id));
+                            return next;
+                          });
+                        }}
+                      />
+                    </th>
                     <th className="p-2">Class ID</th>
                     <th className="p-2">Date</th>
                     <th className="p-2">Period</th>
@@ -1342,15 +1658,30 @@ export default function AcademicApp({
                     <th className="p-2">Status (Edit)</th>
                     <th className="p-2 text-left">Remarks</th>
                     <th className="p-2">Validation</th>
-                    <th className="p-2">Modal</th>
+                    <th className="p-2 text-center">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {searchedSessions.slice(sessPage * 50, sessPage * 50 + 50).map(s => {
                     const sev = validation.sessionSeverity[s.classId] || { severity: 'OK', reason: 'OK' };
+                    const isSelected = selectedSessionIds.has(s.classId);
                     return (
-                      <tr key={s.classId} className="border-b border-slate-100 hover:bg-slate-50">
-                        <td className="p-1.5 text-center font-mono">{s.classId}</td>
+                      <tr key={s.classId} className={`border-b border-slate-100 hover:bg-slate-50 ${isSelected ? 'bg-indigo-50/50' : ''}`}>
+                        <td className="p-1.5 text-center">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={e => {
+                              setSelectedSessionIds(prev => {
+                                const next = new Set(prev);
+                                if (e.target.checked) next.add(s.classId);
+                                else next.delete(s.classId);
+                                return next;
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="p-1.5 text-center font-mono font-bold text-[#1B365D]">{s.classId}</td>
                         <td className="p-1.5 text-center">
                           <input
                             type="date"
@@ -1363,7 +1694,7 @@ export default function AcademicApp({
                           <select
                             value={s.periodId}
                             onChange={e => handleSessionFieldEdit(s.classId, 'periodId', e.target.value)}
-                            className="border rounded px-1 py-0.5 bg-amber-50/70"
+                            className="border rounded px-1 py-0.5 bg-amber-50/70 font-semibold"
                           >
                             {db.setup.periods.map(p => <option key={p.periodId} value={p.periodId}>{p.periodId}</option>)}
                           </select>
@@ -1392,7 +1723,7 @@ export default function AcademicApp({
                           <select
                             value={s.classStatus}
                             onChange={e => handleStatusChange(s.classId, e.target.value as ClassSession['classStatus'])}
-                            className="border rounded px-1 py-0.5 bg-amber-50/70 font-semibold"
+                            className="border rounded px-1 py-0.5 bg-amber-50/70 font-bold"
                           >
                             {['Planned', 'Completed', 'Cancelled', 'Rescheduled', 'Pending'].map(st => <option key={st} value={st}>{st}</option>)}
                           </select>
@@ -1407,13 +1738,22 @@ export default function AcademicApp({
                         </td>
                         <td className="p-1.5 text-center" title={sev.reason}><Badge text={sev.severity} /></td>
                         <td className="p-1.5 text-center">
-                          <button
-                            onClick={() => setEditingSession(s)}
-                            className="p-1 rounded bg-slate-100 hover:bg-slate-200 text-[#1B365D]"
-                            title="Open Reschedule & Conflict Checker Modal"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              onClick={() => setEditingSession(s)}
+                              className="p-1 rounded bg-slate-100 hover:bg-slate-200 text-[#1B365D]"
+                              title="Reschedule / Edit in Modal"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => handleDeleteSession(s.classId)}
+                              className="p-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-600"
+                              title="Delete Session"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1532,7 +1872,18 @@ export default function AcademicApp({
             </div>
 
             <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm overflow-x-auto">
-              <h3 className="font-bold text-[#1B365D] text-sm mb-3">{db.teachers.length} Unique Teachers & Live Workload (No Duplicates for Multi-Subject Faculty)</h3>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <h3 className="font-bold text-[#1B365D] text-sm">{db.teachers.length} Unique Teachers & Live Workload</h3>
+                <button
+                  onClick={() => {
+                    setEditingTeacher(null);
+                    setTeacherModalOpen(true);
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs shadow-xs transition"
+                >
+                  <UserPlus className="w-3.5 h-3.5" /> + Add Faculty Member
+                </button>
+              </div>
               <table className="w-full text-xs">
                 <thead>
                   <tr className="bg-slate-700 text-white">
@@ -1544,7 +1895,8 @@ export default function AcademicApp({
                     <th className="p-2 text-center">Done</th>
                     <th className="p-2 text-center">Remaining</th>
                     <th className="p-2 text-center">Daily/Weekly Limit</th>
-                    <th className="p-2 text-center">Verification</th>
+                    <th className="p-2 text-center">Status</th>
+                    <th className="p-2 text-center">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1552,7 +1904,7 @@ export default function AcademicApp({
                     const st = teacherStatsMap.get(t.teacherId) || { assigned: 0, completed: 0, remaining: 0 };
                     return (
                       <tr key={t.teacherId} className="border-b border-slate-100 hover:bg-slate-50">
-                        <td className="p-2 text-center font-mono">{t.teacherId}</td>
+                        <td className="p-2 text-center font-mono font-bold text-[#1B365D]">{t.teacherId}</td>
                         <td className="p-2 font-semibold">{t.teacherName}</td>
                         <td className="p-2">{t.subjectGroup}</td>
                         <td className="p-2">{t.teachingSubjects}</td>
@@ -1561,6 +1913,27 @@ export default function AcademicApp({
                         <td className="p-2 text-center text-slate-600">{st.remaining}</td>
                         <td className="p-2 text-center">{t.dailyLimit} / {t.weeklyLimit}</td>
                         <td className="p-2 text-center"><Badge text={t.verificationStatus} /></td>
+                        <td className="p-2 text-center">
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              onClick={() => {
+                                setEditingTeacher(t);
+                                setTeacherModalOpen(true);
+                              }}
+                              className="p-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700"
+                              title="Edit Faculty Member"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => handleDeleteTeacher(t.teacherId)}
+                              className="p-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-600"
+                              title="Delete Faculty Member"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
                       </tr>
                     );
                   })}
@@ -1678,7 +2051,18 @@ export default function AcademicApp({
         {tab === 'short' && (
           <div className="space-y-4">
             <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm overflow-x-auto">
-              <h2 className="font-bold text-[#1B365D] text-base mb-3">Configurable Room Database</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <h2 className="font-bold text-[#1B365D] text-base">Configurable Room Database</h2>
+                <button
+                  onClick={() => {
+                    setEditingRoom(null);
+                    setRoomModalOpen(true);
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs shadow-xs transition"
+                >
+                  <Building2 className="w-3.5 h-3.5" /> + Add Classroom
+                </button>
+              </div>
               <table className="w-full text-xs">
                 <thead>
                   <tr className="bg-[#1B365D] text-white">
@@ -1688,17 +2072,39 @@ export default function AcademicApp({
                     <th className="p-2 text-center">Capacity</th>
                     <th className="p-2 text-center">Type</th>
                     <th className="p-2 text-center">Status</th>
+                    <th className="p-2 text-center">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {db.rooms.map(r => (
                     <tr key={r.roomId} className="border-b border-slate-100">
-                      <td className="p-2 text-center font-mono">{r.roomId}</td>
+                      <td className="p-2 text-center font-mono font-bold text-[#1B365D]">{r.roomId}</td>
                       <td className="p-2 font-semibold">{r.roomName}</td>
                       <td className="p-2">{r.purpose}</td>
-                      <td className="p-2 text-center">{r.capacity}</td>
+                      <td className="p-2 text-center">{r.capacity} seats</td>
                       <td className="p-2 text-center">{r.roomType}</td>
                       <td className="p-2 text-center"><Badge text={r.status} /></td>
+                      <td className="p-2 text-center">
+                        <div className="flex items-center justify-center gap-1">
+                          <button
+                            onClick={() => {
+                              setEditingRoom(r);
+                              setRoomModalOpen(true);
+                            }}
+                            className="p-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700"
+                            title="Edit Classroom"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleDeleteRoom(r.roomId)}
+                            className="p-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-600"
+                            title="Delete Classroom"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -1814,19 +2220,35 @@ export default function AcademicApp({
                     <th className="p-2">Class / Target</th>
                     <th className="p-2 text-left">Description</th>
                     <th className="p-2 text-left">Suggested Resolution</th>
+                    <th className="p-2 text-center">Quick Action</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {validation.conflicts.slice(0, 100).map(c => (
-                    <tr key={c.conflictId} className="border-b border-slate-100">
-                      <td className="p-2 text-center font-mono">{c.conflictId}</td>
-                      <td className="p-2 text-center"><Badge text={c.severity} /></td>
-                      <td className="p-2 font-semibold">{c.type}</td>
-                      <td className="p-2 text-center">{c.classId}</td>
-                      <td className="p-2">{c.description}</td>
-                      <td className="p-2 text-slate-600">{c.suggestion}</td>
-                    </tr>
-                  ))}
+                  {validation.conflicts.slice(0, 100).map(c => {
+                    const matchedSession = db.classSessions.find(s => s.classId === c.classId);
+                    return (
+                      <tr key={c.conflictId} className="border-b border-slate-100 hover:bg-slate-50">
+                        <td className="p-2 text-center font-mono font-bold text-slate-600">{c.conflictId}</td>
+                        <td className="p-2 text-center"><Badge text={c.severity} /></td>
+                        <td className="p-2 font-semibold text-[#1B365D]">{c.type}</td>
+                        <td className="p-2 text-center font-mono font-bold">{c.classId}</td>
+                        <td className="p-2">{c.description}</td>
+                        <td className="p-2 text-slate-600">{c.suggestion}</td>
+                        <td className="p-2 text-center">
+                          {matchedSession ? (
+                            <button
+                              onClick={() => setEditingSession(matchedSession)}
+                              className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold border border-indigo-200 text-[11px] transition"
+                            >
+                              Resolve
+                            </button>
+                          ) : (
+                            <span className="text-slate-400 text-[10px]">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1959,6 +2381,41 @@ export default function AcademicApp({
           onSave={handleSaveSessionModal}
         />
       )}
+      <AuthModal
+        isOpen={authModalOpen}
+        user={user}
+        onClose={() => setAuthModalOpen(false)}
+        onGoogleSignIn={handleGoogleSignIn}
+        onEmailAuth={handleEmailAuth}
+        onSignOut={handleSignOut}
+      />
+      <CreateSessionModal
+        isOpen={createSessionModalOpen}
+        db={db}
+        initialDate={dailyDate}
+        onClose={() => setCreateSessionModalOpen(false)}
+        onCreate={handleCreateSession}
+      />
+      <TeacherManageModal
+        isOpen={teacherModalOpen}
+        teacher={editingTeacher}
+        existingIds={db.teachers.map(t => t.teacherId)}
+        onClose={() => {
+          setTeacherModalOpen(false);
+          setEditingTeacher(null);
+        }}
+        onSave={handleSaveTeacher}
+      />
+      <RoomManageModal
+        isOpen={roomModalOpen}
+        room={editingRoom}
+        existingIds={db.rooms.map(r => r.roomId)}
+        onClose={() => {
+          setRoomModalOpen(false);
+          setEditingRoom(null);
+        }}
+        onSave={handleSaveRoom}
+      />
     </div>
   );
 }
