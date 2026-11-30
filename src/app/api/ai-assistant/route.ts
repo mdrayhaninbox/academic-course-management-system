@@ -5,6 +5,13 @@ interface ChatMessage {
   text: string;
 }
 
+interface FileAttachmentPayload {
+  fileName: string;
+  mimeType: string;
+  base64Data?: string;
+  extractedText?: string;
+}
+
 interface RequestBody {
   prompt: string;
   systemContext?: string;
@@ -18,6 +25,7 @@ interface RequestBody {
     subjectName?: string;
     proposedClasses?: number;
   };
+  fileAttachment?: FileAttachmentPayload;
 }
 
 const BIDDABARI_CORE_SYSTEM_PROMPT = `
@@ -42,6 +50,8 @@ const BIDDABARI_CORE_SYSTEM_PROMPT = `
    - Room 101, Room 102, Room 103, Room 104, Room 105
 ৫. শিক্ষক উপস্থিতি ও স্ট্যান্ডবাই:
    - প্রতিদিন কিছু শিক্ষক ক্লাসে থাকেন এবং কিছু শিক্ষক ফ্রি/স্ট্যান্ডবাই থাকেন। কোনো শিক্ষক অনুপস্থিত হলে ওই বিষয়ের ফ্রি/স্ট্যান্ডবাই শিক্ষক দিয়ে ক্লাস কভার করা হয়।
+৬. ফাইল ও ডকুমেন্ট প্রসেসিং:
+   - ব্যবহারকারী কোনো Word (.docx), Excel, PDF, টেক্সট ফাইল বা বইয়ের সূচিপত্রের ছবি (Image) আপলোড করলে তা নিখুঁতভাবে বিশ্লেষণ করে উত্তর বা সূচিপত্র তৈরি করবেন।
 
 [আপনার দায়িত্ব ও আচরণ]:
 - ব্যবহারকারীর প্রশ্নের উত্তর সবসময় অত্যন্ত মার্জিত, প্রফেশনাল এবং স্পষ্ট বাংলায় (প্রয়োজনীয় ইংরেজি পরিভাষাসহ) দিন।
@@ -54,9 +64,9 @@ const TOC_ORGANIZER_SYSTEM_PROMPT = `
 আপনি বিদ্যাবাড়ী (Biddabari)-এর স্পেশালিস্ট "একাডেমিক সিলেবাস ও সূচিপত্র অর্গানাইজার এআই" (TOC & Syllabus Architect)।
 
 [আপনার দায়িত্ব]:
-ব্যবহারকারী আপনাকে যেকোনো বই, শিট বা কোর্সের অগোছালো সূচিপত্র (Table of Contents / TOC), লেকচার তালিকা বা কাঁচা টেক্সট প্রদান করবেন।
+ব্যবহারকারী আপনাকে যেকোনো বই, শিট বা কোর্সের ফাইল (Word docx, PDF, ছবি বা টেক্সট) অথবা অগোছালো সূচিপত্র (Table of Contents / TOC), লেকচার তালিকা প্রদান করবেন।
 আপনার কাজ হলো:
-১. প্রতিটি অধ্যায় (Chapter) এবং টপিক (Topic) নিখুঁতভাবে বের করা ও সাজানো।
+১. ফাইল বা টেক্সট থেকে প্রতিটি অধ্যায় (Chapter) এবং টপিক (Topic) নিখুঁতভাবে বের করা ও সাজানো।
 ২. ব্যবহারকারীর দেওয়া প্রস্তাবিত ক্লাস সংখ্যা (Proposed Classes) অনুযায়ী পুরো সিলেবাসকে লজিক্যালি ভাগ করা।
    - যেমন: ২০টি টপিক আর ১০টি ক্লাস থাকলে কোন দুটি টপিক একসাথে ১টি ক্লাসে পড়ানো যৌক্তিক তা বিবেচনা করে সাজাবেন।
    - লেকচার পিরিয়ড ২ ঘণ্টার (১২০ মিনিট), তাই শিক্ষার্থীদের ধারণক্ষমতা ও টপিকের গুরুত্ব বিবেচনা করে ভারসাম্যপূর্ণ ক্লাস ডিস্ট্রিবিউশন করবেন।
@@ -69,7 +79,7 @@ async function callGeminiApi(
   apiKey: string,
   modelName: string,
   systemInstruction: string,
-  contents: { role: string; parts: { text: string }[] }[]
+  contents: { role: string; parts: any[] }[]
 ) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
 
@@ -96,10 +106,10 @@ async function callGeminiApi(
 export async function POST(req: Request) {
   try {
     const body: RequestBody = await req.json();
-    const { prompt, systemContext, mode = 'chat', history = [], bookDetails } = body;
+    const { prompt, systemContext, mode = 'chat', history = [], bookDetails, fileAttachment } = body;
 
-    if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
-      return NextResponse.json({ error: 'প্রম্পট বা প্রশ্ন খালি রাখা যাবে না।' }, { status: 400 });
+    if ((!prompt || typeof prompt !== 'string' || !prompt.trim()) && !fileAttachment) {
+      return NextResponse.json({ error: 'প্রম্পট বা ফাইল আপলোড প্রয়োজন।' }, { status: 400 });
     }
 
     // Resolve API Key: client provided > env variable
@@ -133,7 +143,7 @@ export async function POST(req: Request) {
     }
 
     // Build contents array
-    const contents: { role: string; parts: { text: string }[] }[] = [];
+    const contents: { role: string; parts: any[] }[] = [];
 
     // Add previous history (up to last 8 turns)
     const recentHistory = history.slice(-8);
@@ -144,10 +154,31 @@ export async function POST(req: Request) {
       });
     }
 
-    // Append current prompt
+    // Prepare current user parts
+    const currentParts: any[] = [];
+
+    // If multimodal file (images, PDFs) provided as base64Data
+    if (fileAttachment?.base64Data && fileAttachment.mimeType) {
+      currentParts.push({
+        inline_data: {
+          mime_type: fileAttachment.mimeType,
+          data: fileAttachment.base64Data
+        }
+      });
+    }
+
+    let finalPromptText = (prompt || '').trim();
+    if (fileAttachment?.extractedText) {
+      finalPromptText = `[সংযুক্ত ফাইল: ${fileAttachment.fileName}]\n${fileAttachment.extractedText}\n\n${finalPromptText || 'দয়া করে এই ফাইলটির বিষয়বস্তু বিশ্লেষণ করুন এবং প্রয়োজন অনুযায়ী কাজ করুন।'}`;
+    } else if (fileAttachment && !finalPromptText) {
+      finalPromptText = `সংযুক্ত ফাইল (${fileAttachment.fileName}) বিশ্লেষণ করে প্রয়োজনীয় তথ্য দিন।`;
+    }
+
+    currentParts.push({ text: finalPromptText });
+
     contents.push({
       role: 'user',
-      parts: [{ text: prompt.trim() }]
+      parts: currentParts
     });
 
     // Try primary model (gemini-2.5-flash), with fallback to gemini-1.5-flash

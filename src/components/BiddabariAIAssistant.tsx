@@ -3,9 +3,10 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   AlertCircle, BookOpen, Bot, Check, ChevronDown, Copy,
-  ExternalLink, Layers, MessageSquare, RotateCcw, Send, Settings,
-  Sparkles, X
+  ExternalLink, FileText, Image as ImageIcon, Layers, MessageSquare,
+  Paperclip, RotateCcw, Send, Settings, Sparkles, Trash2, Upload, X
 } from 'lucide-react';
+import JSZip from 'jszip';
 import { AcademicDB, ClassSession, Weekday } from '@/lib/types';
 import { getWeekday } from '@/lib/engine';
 
@@ -15,12 +16,68 @@ interface ChatMessage {
   text: string;
   timestamp: string;
   mode?: 'chat' | 'toc_organizer' | 'routine_audit';
+  attachmentName?: string;
+}
+
+interface AttachedFile {
+  file: File;
+  name: string;
+  size: string;
+  mimeType: string;
+  base64Data?: string;
+  extractedText?: string;
+  previewUrl?: string;
 }
 
 interface BiddabariAIAssistantProps {
   db: AcademicDB;
   dailyDate: string;
   onNavigate?: (tab: 'daily' | 'weekly' | 'sessions' | 'distribution' | 'teachers' | 'content' | 'toc' | 'short' | 'setup' | 'conflicts') => void;
+}
+
+// Helper: Format bytes to human readable size
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+// Helper: Extract clean text from .docx using JSZip
+async function parseDocxText(file: File): Promise<string> {
+  const arrayBuffer = await file.arrayBuffer();
+  const zip = await JSZip.loadAsync(arrayBuffer);
+  const documentXml = await zip.file('word/document.xml')?.async('text');
+  if (!documentXml) {
+    throw new Error('Word ফাইলে document.xml পাওয়া যায়নি।');
+  }
+
+  // Replace paragraph endings with newlines and strip XML tags
+  const text = documentXml
+    .replace(/<w:p[^>]*>/g, '\n')
+    .replace(/<w:tab[^>]*\/>/g, '\t')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/\n\s*\n\s*\n/g, '\n\n')
+    .trim();
+
+  return text;
+}
+
+// Helper: Read file as pure Base64
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = reader.result as string;
+      const base64 = res.split(',')[1] || '';
+      resolve(base64);
+    };
+    reader.onerror = error => reject(error);
+    reader.readAsDataURL(file);
+  });
 }
 
 export default function BiddabariAIAssistant({
@@ -42,6 +99,8 @@ export default function BiddabariAIAssistant({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [chatAttachment, setChatAttachment] = useState<AttachedFile | null>(null);
+  const [isProcessingFile, setIsProcessingFile] = useState(false);
 
   // TOC Organizer Form state
   const [tocBookName, setTocBookName] = useState('');
@@ -49,11 +108,14 @@ export default function BiddabariAIAssistant({
   const [tocSubjectName, setTocSubjectName] = useState('');
   const [tocProposedClasses, setTocProposedClasses] = useState(12);
   const [tocRawContent, setTocRawContent] = useState('');
+  const [tocAttachment, setTocAttachment] = useState<AttachedFile | null>(null);
   const [tocResult, setTocResult] = useState('');
   const [isTocLoading, setIsTocLoading] = useState(false);
   const [copiedToc, setCopiedToc] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const chatFileInputRef = useRef<HTMLInputElement>(null);
+  const tocFileInputRef = useRef<HTMLInputElement>(null);
 
   // Load API Key from localStorage on mount
   useEffect(() => {
@@ -83,7 +145,6 @@ export default function BiddabariAIAssistant({
     const topicMap = new Map(db.topics.map(t => [t.topicId, t]));
     const courseMap = new Map(db.courses.map(c => [c.courseId, c]));
 
-    // Summary of today's 5 main courses
     const todayCourseSummary = db.courses
       .filter(c => c.courseType === 'Main')
       .map(c => {
@@ -97,7 +158,6 @@ export default function BiddabariAIAssistant({
       })
       .join('\n');
 
-    // Free Standby teachers today
     const busyTeacherIds = new Set(todaySessions.filter(s => s.classStatus !== 'Cancelled').map(s => s.teacherId));
     const availMap = new Map(db.availability.map(a => [a.teacherId, a]));
     const freeStandbyTeachers = db.teachers
@@ -121,6 +181,85 @@ ${freeStandbyTeachers.length > 0 ? freeStandbyTeachers.join(', ') : 'আজ ক�
 `;
   }, [db, dailyDate]);
 
+  // Generic File Processor (Handles docx, images, pdf, txt, csv)
+  const processIncomingFile = async (file: File): Promise<AttachedFile> => {
+    const fileName = file.name;
+    const lowerName = fileName.toLowerCase();
+    const sizeStr = formatFileSize(file.size);
+
+    let extractedText: string | undefined;
+    let base64Data: string | undefined;
+    let previewUrl: string | undefined;
+
+    if (lowerName.endsWith('.docx')) {
+      // Extract text from DOCX directly
+      extractedText = await parseDocxText(file);
+    } else if (file.type.startsWith('image/')) {
+      base64Data = await readFileAsBase64(file);
+      previewUrl = URL.createObjectURL(file);
+    } else if (lowerName.endsWith('.pdf')) {
+      base64Data = await readFileAsBase64(file);
+    } else if (lowerName.endsWith('.txt') || lowerName.endsWith('.csv') || lowerName.endsWith('.md') || lowerName.endsWith('.json')) {
+      extractedText = await file.text();
+    } else {
+      // Default fallback
+      extractedText = await file.text().catch(() => '');
+    }
+
+    return {
+      file,
+      name: fileName,
+      size: sizeStr,
+      mimeType: file.type || 'application/octet-stream',
+      base64Data,
+      extractedText,
+      previewUrl
+    };
+  };
+
+  const handleChatFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setIsProcessingFile(true);
+    try {
+      const processed = await processIncomingFile(file);
+      setChatAttachment(processed);
+    } catch (err) {
+      alert(`ফাইল পড়তে সমস্যা হয়েছে: ${err instanceof Error ? err.message : 'ত্রুটি'}`);
+    } finally {
+      setIsProcessingFile(false);
+      if (chatFileInputRef.current) chatFileInputRef.current.value = '';
+    }
+  };
+
+  const handleTocFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setIsProcessingFile(true);
+    try {
+      const processed = await processIncomingFile(file);
+      setTocAttachment(processed);
+
+      // Auto-populate book name if empty
+      if (!tocBookName) {
+        const cleanName = file.name.replace(/\.[^/.]+$/, '').replace(/[_|-]/g, ' ');
+        setTocBookName(cleanName);
+      }
+
+      // If text was extracted (e.g. from docx or txt), preview in textarea
+      if (processed.extractedText) {
+        setTocRawContent(processed.extractedText.slice(0, 3000));
+      }
+    } catch (err) {
+      alert(`ফাইল পড়তে সমস্যা হয়েছে: ${err instanceof Error ? err.message : 'ত্রুটি'}`);
+    } finally {
+      setIsProcessingFile(false);
+      if (tocFileInputRef.current) tocFileInputRef.current.value = '';
+    }
+  };
+
   const handleSaveApiKey = () => {
     const trimmed = apiKey.trim();
     if (typeof window !== 'undefined') {
@@ -139,18 +278,21 @@ ${freeStandbyTeachers.length > 0 ? freeStandbyTeachers.join(', ') : 'আজ ক�
 
   const handleSendMessage = async (textToSend?: string) => {
     const query = (textToSend || inputPrompt).trim();
-    if (!query || isLoading) return;
+    if ((!query && !chatAttachment) || isLoading) return;
 
+    const attachmentToSend = chatAttachment;
     const userMessage: ChatMessage = {
       id: `usr_${Date.now()}`,
       role: 'user',
-      text: query,
+      text: query || (attachmentToSend ? `সংযুক্ত ফাইল (${attachmentToSend.name}) বিশ্লেষণ করুন।` : ''),
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      mode: 'chat'
+      mode: 'chat',
+      attachmentName: attachmentToSend?.name
     };
 
     setMessages(prev => [...prev, userMessage]);
     if (!textToSend) setInputPrompt('');
+    setChatAttachment(null);
     setIsLoading(true);
 
     try {
@@ -158,11 +300,19 @@ ${freeStandbyTeachers.length > 0 ? freeStandbyTeachers.join(', ') : 'আজ ক�
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          prompt: query,
+          prompt: query || 'সংযুক্ত ফাইলটি বিশ্লেষণ করে প্রাসঙ্গিক তথ্য দিন।',
           systemContext: liveSystemContext,
           mode: 'chat',
           apiKey: savedKey || undefined,
-          history: messages.map(m => ({ role: m.role, text: m.text }))
+          history: messages.map(m => ({ role: m.role, text: m.text })),
+          fileAttachment: attachmentToSend
+            ? {
+                fileName: attachmentToSend.name,
+                mimeType: attachmentToSend.mimeType,
+                base64Data: attachmentToSend.base64Data,
+                extractedText: attachmentToSend.extractedText
+              }
+            : undefined
         })
       });
 
@@ -187,7 +337,6 @@ ${freeStandbyTeachers.length > 0 ? freeStandbyTeachers.join(', ') : 'আজ ক�
         };
         setMessages(prev => [...prev, errorMessage]);
 
-        // If no API key, prompt settings
         if (data.error === 'NO_API_KEY' || data.error === 'INVALID_API_KEY') {
           setShowSettings(true);
         }
@@ -196,7 +345,7 @@ ${freeStandbyTeachers.length > 0 ? freeStandbyTeachers.join(', ') : 'আজ ক�
       const networkErrorMessage: ChatMessage = {
         id: `err_${Date.now()}`,
         role: 'model',
-        text: `⚠️ **নেটওয়ার্ক ত্রুটি:** সার্ভারের সাথে সংযোগ করা সম্ভব হয়নি। ইন্টারনেট সংযোগ যাচাই করুন। (${err instanceof Error ? err.message : ''})`,
+        text: `⚠️ **নেটওয়ার্ক ত্রুটি:** সার্ভারের সাথে সংযোগ করা সম্ভব হয়নি। (${err instanceof Error ? err.message : ''})`,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         mode: 'chat'
       };
@@ -207,20 +356,19 @@ ${freeStandbyTeachers.length > 0 ? freeStandbyTeachers.join(', ') : 'আজ ক�
   };
 
   const handleRunTocOrganizer = async () => {
-    if (!tocRawContent.trim() || isTocLoading) return;
+    if ((!tocRawContent.trim() && !tocAttachment) || isTocLoading) return;
     setIsTocLoading(true);
     setTocResult('');
 
     const promptText = `
-দয়া করে নিচের কাঁচা সূচিপত্র/টপিক তালিকাটি বিশ্লেষণ করে মোট ${tocProposedClasses}টি ক্লাসের জন্য নিখুঁতভাবে সাজিয়ে ও ভাগ করে দিন।
+দয়া করে নিচের কাঁচা সূচিপত্র বা আপলোডকৃত ফাইলটি বিশ্লেষণ করে মোট ${tocProposedClasses}টি ক্লাসের জন্য নিখুঁতভাবে সাজিয়ে ও ভাগ করে দিন।
 
 বইয়ের নাম: ${tocBookName || 'নির্ধারিত নয়'}
 কোর্স: ${tocCourseName}
 বিষয়: ${tocSubjectName || 'সাধারণ'}
 প্রস্তাবিত ক্লাসের সংখ্যা: ${tocProposedClasses}টি ক্লাস
 
-[কাঁচা সূচিপত্র / টপিক কনটেন্ট]:
-${tocRawContent}
+${tocRawContent ? `[প্রদত্ত সূচিপত্র / টপিক কনটেন্ট]:\n${tocRawContent}` : ''}
 `;
 
     try {
@@ -236,7 +384,15 @@ ${tocRawContent}
             courseName: tocCourseName,
             subjectName: tocSubjectName,
             proposedClasses: tocProposedClasses
-          }
+          },
+          fileAttachment: tocAttachment
+            ? {
+                fileName: tocAttachment.name,
+                mimeType: tocAttachment.mimeType,
+                base64Data: tocAttachment.base64Data,
+                extractedText: tocAttachment.extractedText
+              }
+            : undefined
         })
       });
 
@@ -300,7 +456,7 @@ ${tocRawContent}
 
       {/* 2. AI Assistant Main Panel / Drawer */}
       {isOpen && (
-        <div className="fixed bottom-4 right-4 z-50 w-[95vw] sm:w-[480px] md:w-[540px] h-[88vh] max-h-[720px] bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden animate-in fade-in slide-in-from-bottom-5 duration-200">
+        <div className="fixed bottom-4 right-4 z-50 w-[95vw] sm:w-[500px] md:w-[560px] h-[88vh] max-h-[740px] bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden animate-in fade-in slide-in-from-bottom-5 duration-200">
           {/* Header */}
           <div className="bg-gradient-to-r from-[#1B365D] via-[#1E3A8A] to-[#0F2342] text-white p-4">
             <div className="flex items-start justify-between gap-2">
@@ -312,7 +468,7 @@ ${tocRawContent}
                   <div className="flex items-center gap-1.5">
                     <h3 className="font-bold text-sm text-white">বিদ্যাবাড়ী AI অ্যাসিস্ট্যান্ট</h3>
                     <span className="text-[10px] px-1.5 py-0.2 rounded bg-sky-400/20 text-sky-200 border border-sky-400/30 font-mono">
-                      Gemini
+                      Gemini Multimodal
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-300 flex items-center gap-1 mt-0.5">
@@ -373,7 +529,7 @@ ${tocRawContent}
                 }`}
               >
                 <BookOpen className="w-3.5 h-3.5" />
-                <span>TOC অর্গানাইজার</span>
+                <span>TOC ও ফাইল অর্গানাইজার</span>
               </button>
               <button
                 type="button"
@@ -461,7 +617,7 @@ ${tocRawContent}
                     <div>
                       <h4 className="font-bold text-sm text-slate-800">বিদ্যাবাড়ী এআই রুটিন অ্যাসিস্ট্যান্ট</h4>
                       <p className="text-xs text-slate-500 max-w-xs mx-auto mt-1">
-                        আজকের রুটিন, শিক্ষক উপস্থিতি, টপিক বা কনফ্লিক্ট নিয়ে যেকোনো প্রশ্ন বাংলায় জিজ্ঞেস করতে পারেন।
+                        রুটিন, শিক্ষক উপস্থিতি, টপিক বা যেকোনো ফাইল (.docx, ছবি, PDF) আপলোড করে প্রশ্ন করতে পারেন।
                       </p>
                     </div>
 
@@ -490,6 +646,12 @@ ${tocRawContent}
                     key={msg.id}
                     className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
                   >
+                    {msg.attachmentName && (
+                      <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-full mb-1 flex items-center gap-1">
+                        <Paperclip className="w-2.5 h-2.5" />
+                        <span>সংযুক্ত ফাইল: {msg.attachmentName}</span>
+                      </span>
+                    )}
                     <div
                       className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-xs leading-relaxed shadow-2xs ${
                         msg.role === 'user'
@@ -525,8 +687,50 @@ ${tocRawContent}
                 <div ref={messagesEndRef} />
               </div>
 
+              {/* Chat Attachment Chip */}
+              {chatAttachment && (
+                <div className="px-3 py-1.5 bg-indigo-50/90 border-t border-indigo-200 flex items-center justify-between text-xs text-indigo-900">
+                  <div className="flex items-center gap-1.5 truncate">
+                    {chatAttachment.previewUrl ? (
+                      <img src={chatAttachment.previewUrl} alt="preview" className="w-6 h-6 object-cover rounded border border-indigo-200" />
+                    ) : (
+                      <FileText className="w-4 h-4 text-indigo-600 shrink-0" />
+                    )}
+                    <span className="font-semibold truncate">{chatAttachment.name}</span>
+                    <span className="text-[10px] text-indigo-600">({chatAttachment.size})</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setChatAttachment(null)}
+                    className="w-5 h-5 rounded-full hover:bg-indigo-200 flex items-center justify-center text-indigo-700 transition"
+                    title="ফাইল বাদ দিন"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+
               {/* Chat Input Bar */}
               <div className="p-3 bg-white border-t border-slate-200 flex items-center gap-2">
+                {/* Hidden File Input */}
+                <input
+                  ref={chatFileInputRef}
+                  type="file"
+                  onChange={handleChatFileSelect}
+                  accept=".docx,.pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.md,.json"
+                  className="hidden"
+                />
+
+                <button
+                  type="button"
+                  onClick={() => chatFileInputRef.current?.click()}
+                  disabled={isProcessingFile || isLoading}
+                  className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-200 text-slate-600 hover:text-indigo-600 flex items-center justify-center transition shrink-0 cursor-pointer"
+                  title="ফাইল আপলোড করুন (Word .docx, PDF, ছবি বা টেক্সট)"
+                >
+                  <Paperclip className="w-4 h-4" />
+                </button>
+
                 <input
                   type="text"
                   value={inputPrompt}
@@ -537,13 +741,17 @@ ${tocRawContent}
                       handleSendMessage();
                     }
                   }}
-                  placeholder="রুটিন, শিক্ষক বা টপিক সম্পর্কে বাংলায় লিখুন..."
+                  placeholder={
+                    chatAttachment
+                      ? `সংযুক্ত: ${chatAttachment.name} (কিছু লিখতে পারেন বা সরাসরি পাঠাতে পারেন)`
+                      : 'রুটিন সম্পর্কে বাংলায় লিখুন বা ফাইল যুক্ত করুন...'
+                  }
                   className="flex-1 text-xs border border-slate-200 rounded-xl px-3.5 py-2.5 bg-slate-50 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-[#1B365D]"
                 />
                 <button
                   type="button"
                   onClick={() => handleSendMessage()}
-                  disabled={!inputPrompt.trim() || isLoading}
+                  disabled={(!inputPrompt.trim() && !chatAttachment) || isLoading || isProcessingFile}
                   className="w-10 h-10 rounded-xl bg-[#1B365D] hover:bg-[#152b4a] disabled:opacity-50 text-white flex items-center justify-center transition shadow-xs shrink-0 cursor-pointer"
                   title="পাঠান"
                 >
@@ -553,18 +761,77 @@ ${tocRawContent}
             </div>
           )}
 
-          {/* TAB 2: SMART TOC ORGANIZER */}
+          {/* TAB 2: SMART TOC & FILE ORGANIZER */}
           {activeTab === 'toc' && !showSettings && (
             <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-50/70">
               <div className="bg-indigo-50/80 border border-indigo-200 rounded-xl p-3 text-xs text-indigo-900 space-y-1">
                 <div className="font-bold flex items-center gap-1.5">
-                  <BookOpen className="w-4 h-4 text-indigo-700" /> স্মার্ট Table of Contents (TOC) অর্গানাইজার
+                  <BookOpen className="w-4 h-4 text-indigo-700" /> ফাইল আপলোড ও স্মার্ট TOC অর্গানাইজার
                 </div>
                 <p className="text-[11px] text-indigo-700 leading-relaxed">
-                  বইয়ের যে কোনো অগোছালো সূচিপত্র বা লেকচার তালিকা পেস্ট করুন। এআই স্বয়ংক্রিয়ভাবে অধ্যায় ও টপিকগুলো বের করে আপনার নির্ধারিত ক্লাসের সংখ্যা অনুযায়ী পারফেক্টলি ভাগ করে দেবে।
+                  বইয়ের যে কোনো <strong>Word ফাইল (.docx)</strong>, <strong>বইয়ের সূচিপত্রের ছবি (Image/Scan)</strong>, <strong>PDF</strong> অথবা টেক্সট আপলোড করুন। এআই স্বয়ংক্রিয়ভাবে সূচিপত্র পড়ে আপনার নির্ধারিত ক্লাসের সংখ্যা অনুযায়ী পারফেক্টলি ভাগ করে দেবে।
                 </p>
               </div>
 
+              {/* File Upload Drop Zone */}
+              <div className="bg-white rounded-xl border border-dashed border-indigo-300 p-4 text-center space-y-2 hover:border-indigo-500 transition">
+                <input
+                  ref={tocFileInputRef}
+                  type="file"
+                  onChange={handleTocFileSelect}
+                  accept=".docx,.pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.md"
+                  className="hidden"
+                />
+
+                {tocAttachment ? (
+                  <div className="flex items-center justify-between bg-indigo-50 rounded-lg p-2.5 border border-indigo-200 text-left">
+                    <div className="flex items-center gap-2">
+                      {tocAttachment.previewUrl ? (
+                        <img src={tocAttachment.previewUrl} alt="preview" className="w-10 h-10 object-cover rounded border" />
+                      ) : (
+                        <div className="w-9 h-9 rounded-lg bg-indigo-100 flex items-center justify-center text-indigo-700">
+                          <FileText className="w-5 h-5" />
+                        </div>
+                      )}
+                      <div>
+                        <div className="font-bold text-xs text-slate-800">{tocAttachment.name}</div>
+                        <div className="text-[10px] text-indigo-600">{tocAttachment.size} • প্রস্তুত রয়েছে</div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTocAttachment(null);
+                        setTocRawContent('');
+                      }}
+                      className="text-xs text-rose-600 hover:text-rose-800 font-semibold flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> মুছে ফেলুন
+                    </button>
+                  </div>
+                ) : (
+                  <div>
+                    <div className="w-10 h-10 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto mb-2">
+                      <Upload className="w-5 h-5" />
+                    </div>
+                    <div className="text-xs font-bold text-slate-800">
+                      সরাসরি সূচিপত্রের ফাইল আপলোড করুন
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Word (.docx), PDF, বইয়ের সূচিপত্রের ছবি (JPG/PNG), বা Text ফাইল
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => tocFileInputRef.current?.click()}
+                      className="mt-2.5 px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition shadow-2xs"
+                    >
+                      ফাইল নির্বাচন করুন
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Book Details Inputs */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <div>
                   <label className="font-semibold text-slate-700 block mb-1">বইয়ের নাম (Book Title):</label>
@@ -613,16 +880,13 @@ ${tocRawContent}
 
               <div>
                 <label className="font-semibold text-xs text-slate-700 block mb-1">
-                  কাঁচা সূচিপত্র বা টপিক টেক্সট পেস্ট করুন (Paste Raw TOC):
+                  সূচিপত্র বা টপিক টেক্সট (ফাইল দিলে স্বয়ংক্রিয়ভাবে পূরণ হবে):
                 </label>
                 <textarea
-                  rows={6}
+                  rows={5}
                   value={tocRawContent}
                   onChange={e => setTocRawContent(e.target.value)}
-                  placeholder="এখানে বইয়ের পুরো সূচিপত্র বা লেকচার শিটের তালিকা পেস্ট করুন... যেমন:
-অধ্যায় ১: ভাষাগত যৌক্তিক বিচার (পৃষ্ঠা ১-২০)
-অধ্যায় ২: সংখ্যাগত সমস্যা ও অনুপাত
-অধ্যায় ৩: জ্যামিতিক নকশা ও দিকনির্ণয়..."
+                  placeholder="ফাইল আপলোড করলে লেখা এখানে স্বয়ংক্রিয়ভাবে চলে আসবে, অথবা ম্যানুয়ালি পেস্ট করতে পারেন..."
                   className="w-full border border-slate-200 rounded-xl p-3 text-xs bg-white focus:outline-hidden focus:ring-2 focus:ring-[#1B365D]"
                 />
               </div>
@@ -630,13 +894,13 @@ ${tocRawContent}
               <button
                 type="button"
                 onClick={handleRunTocOrganizer}
-                disabled={!tocRawContent.trim() || isTocLoading}
+                disabled={(!tocRawContent.trim() && !tocAttachment) || isTocLoading}
                 className="w-full py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-[#1B365D] hover:from-indigo-700 hover:to-[#152b4a] disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition cursor-pointer"
               >
                 {isTocLoading ? (
                   <>
                     <Sparkles className="w-4 h-4 animate-spin text-amber-300" />
-                    <span>এআই বিশ্লেষণ ও ক্লাস ভাগ করছে...</span>
+                    <span>এআই ফাইল বিশ্লেষণ ও ক্লাস ভাগ করছে...</span>
                   </>
                 ) : (
                   <>
@@ -741,7 +1005,7 @@ ${tocRawContent}
 
           {/* Footer bar */}
           <div className="bg-slate-100 border-t border-slate-200 px-4 py-2 flex items-center justify-between text-[11px] text-slate-500">
-            <span>বিদ্যাবাড়ী একাডেমি • পাওয়ার্ড বাই Google Gemini Flash</span>
+            <span>বিদ্যাবাড়ী একাডেমি • Multimodal AI File Support</span>
             <button
               type="button"
               onClick={() => setShowSettings(!showSettings)}
