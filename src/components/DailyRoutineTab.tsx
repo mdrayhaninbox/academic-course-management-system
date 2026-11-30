@@ -5,10 +5,40 @@ import {
   Calendar, CheckCircle2, ChevronLeft, ChevronRight, Edit3,
   FileSpreadsheet, Grid, List, Plus, Printer, Users
 } from 'lucide-react';
-import { AcademicDB, ClassSession } from '@/lib/types';
+import { AcademicDB, ClassSession, Weekday } from '@/lib/types';
 import { exportSingleSheetXlsx } from '@/lib/excelSync';
+import { getWeekday } from '@/lib/engine';
 
 const PERIODS = ['P1', 'P2', 'P3', 'P4'];
+
+function getTargetDateForWeekday(currentDateStr: string, targetWeekday: Weekday, minDate: string, maxDate: string): string {
+  const [y, m, d] = currentDateStr.split('-').map(Number);
+  const currentDt = new Date(Date.UTC(y, m - 1, d));
+  const currentWeekday = getWeekday(currentDateStr);
+  if (currentWeekday === targetWeekday) return currentDateStr;
+
+  const weekdayOrder: Record<Weekday, number> = {
+    Sunday: 0,
+    Monday: 1,
+    Tuesday: 2,
+    Wednesday: 3,
+    Thursday: 4,
+    Friday: 5,
+    Saturday: 6
+  };
+  const diffDays = weekdayOrder[targetWeekday] - weekdayOrder[currentWeekday];
+  let targetDt = new Date(currentDt.getTime() + diffDays * 86400000);
+  let iso = targetDt.toISOString().slice(0, 10);
+  if (iso < minDate) {
+    targetDt = new Date(targetDt.getTime() + 7 * 86400000);
+    iso = targetDt.toISOString().slice(0, 10);
+  }
+  if (iso > maxDate) {
+    targetDt = new Date(targetDt.getTime() - 7 * 86400000);
+    iso = targetDt.toISOString().slice(0, 10);
+  }
+  return iso;
+}
 
 function shiftDate(dateStr: string, deltaDays: number, minDate: string, maxDate: string): string {
   const [y, m, d] = dateStr.split('-').map(Number);
@@ -240,6 +270,40 @@ export default function DailyRoutineTab({
             >
               Day 1 ({db.setup.startDate})
             </button>
+
+            {/* Weekday Quick Jump Pills */}
+            <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200">
+              {(['Saturday', 'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'] as Weekday[]).map(wd => {
+                const isCurrent = getWeekday(dailyDate) === wd;
+                const shortNames: Record<Weekday, string> = {
+                  Saturday: 'Sat',
+                  Sunday: 'Sun',
+                  Monday: 'Mon',
+                  Tuesday: 'Tue',
+                  Wednesday: 'Wed',
+                  Thursday: 'Thu',
+                  Friday: 'Fri'
+                };
+                return (
+                  <button
+                    key={wd}
+                    type="button"
+                    onClick={() => {
+                      const tDate = getTargetDateForWeekday(dailyDate, wd, db.setup.startDate, db.setup.endDate);
+                      setDailyDate(tDate);
+                    }}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold transition active:scale-95 ${
+                      isCurrent
+                        ? 'bg-[#1B365D] text-white shadow-xs'
+                        : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                    }`}
+                    title={`Jump to ${wd}`}
+                  >
+                    {shortNames[wd]}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 text-xs">

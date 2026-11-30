@@ -1364,6 +1364,7 @@ export default function AcademicApp({
             filteredSessions={filteredSessions}
             validation={validation}
             dailyDate={dailyDate}
+            setDailyDate={setDailyDate}
             fCourse={fCourse}
             setFCourse={setFCourse}
             fSubject={fSubject}

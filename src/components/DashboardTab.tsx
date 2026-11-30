@@ -20,11 +20,41 @@ const WEEKDAY_SHORT: Record<Weekday, string> = {
   Friday: 'Fri'
 };
 
+function getTargetDateForWeekday(currentDateStr: string, targetWeekday: Weekday, minDate: string, maxDate: string): string {
+  const [y, m, d] = currentDateStr.split('-').map(Number);
+  const currentDt = new Date(Date.UTC(y, m - 1, d));
+  const currentWeekday = getWeekday(currentDateStr);
+  if (currentWeekday === targetWeekday) return currentDateStr;
+
+  const weekdayOrder: Record<Weekday, number> = {
+    Sunday: 0,
+    Monday: 1,
+    Tuesday: 2,
+    Wednesday: 3,
+    Thursday: 4,
+    Friday: 5,
+    Saturday: 6
+  };
+  const diffDays = weekdayOrder[targetWeekday] - weekdayOrder[currentWeekday];
+  let targetDt = new Date(currentDt.getTime() + diffDays * 86400000);
+  let iso = targetDt.toISOString().slice(0, 10);
+  if (iso < minDate) {
+    targetDt = new Date(targetDt.getTime() + 7 * 86400000);
+    iso = targetDt.toISOString().slice(0, 10);
+  }
+  if (iso > maxDate) {
+    targetDt = new Date(targetDt.getTime() - 7 * 86400000);
+    iso = targetDt.toISOString().slice(0, 10);
+  }
+  return iso;
+}
+
 export default function DashboardTab({
   db,
   filteredSessions,
   validation,
   dailyDate,
+  setDailyDate,
   fCourse,
   setFCourse,
   fSubject,
@@ -43,6 +73,7 @@ export default function DashboardTab({
   filteredSessions: ClassSession[];
   validation: ReturnType<typeof validateDatabase>;
   dailyDate: string;
+  setDailyDate?: (v: string) => void;
   fCourse: string;
   setFCourse: (v: string) => void;
   fSubject: string;
@@ -58,6 +89,18 @@ export default function DashboardTab({
   onNavigate: (tab: 'daily' | 'weekly' | 'sessions' | 'distribution' | 'teachers' | 'content' | 'toc' | 'short' | 'setup' | 'conflicts') => void;
 }) {
   const [reportCourseId, setReportCourseId] = useState('C01');
+
+  const handleWeekdaySelect = (targetWeekday: Weekday) => {
+    const targetDate = getTargetDateForWeekday(
+      dailyDate,
+      targetWeekday,
+      db.setup.startDate,
+      db.setup.endDate
+    );
+    if (setDailyDate) {
+      setDailyDate(targetDate);
+    }
+  };
 
   const courseMap = useMemo(() => new Map(db.courses.map(c => [c.courseId, c])), [db.courses]);
   const subjectMap = useMemo(() => new Map(db.subjects.map(s => [s.subjectId, s])), [db.subjects]);
@@ -480,22 +523,25 @@ export default function DashboardTab({
               </button>
             </div>
 
-            <div className="grid grid-cols-7 gap-1 mb-3">
+            {/* Interactive Day Selection Buttons */}
+            <div className="grid grid-cols-7 gap-1.5 mb-3">
               {dailyFacultyReadiness.weekdayCounts.map(w => (
-                <div
+                <button
+                  type="button"
                   key={w.weekday}
-                  className={`rounded-lg py-1.5 px-1 text-center border text-[10px] ${
+                  onClick={() => handleWeekdaySelect(w.weekday)}
+                  className={`rounded-xl py-2 px-1 text-center border transition-all duration-150 cursor-pointer select-none active:scale-95 ${
                     w.isCurrent
-                      ? 'bg-[#1B365D] text-white border-[#1B365D] font-bold shadow-xs'
-                      : 'bg-slate-50 text-slate-700 border-slate-200 font-semibold'
+                      ? 'bg-[#1B365D] text-white border-[#1B365D] font-bold shadow-md ring-2 ring-indigo-500 scale-[1.03]'
+                      : 'bg-slate-50 hover:bg-indigo-50 text-slate-700 hover:text-indigo-950 border-slate-200 hover:border-indigo-300 font-semibold hover:shadow-xs'
                   }`}
-                  title={`${w.weekday}: ${w.okCount} Verified OK Teachers`}
+                  title={`Click to view ${w.weekday} standby faculty (${w.okCount} Verified OK)`}
                 >
-                  <div>{w.short}</div>
-                  <div className={`text-xs font-extrabold ${w.isCurrent ? 'text-sky-200' : 'text-[#1B365D]'}`}>
+                  <div className="text-[11px] font-bold">{w.short}</div>
+                  <div className={`text-xs font-extrabold mt-0.5 ${w.isCurrent ? 'text-sky-200 font-black' : 'text-[#1B365D]'}`}>
                     {w.okCount}
                   </div>
-                </div>
+                </button>
               ))}
             </div>
 
