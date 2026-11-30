@@ -12,6 +12,7 @@
         "supportEmail": "mdrayhaninbox@gmail.com",
         "authorizedRedirectUris": [
           "https://academic-course-mgmt-2026.firebaseapp.com/__/auth/handler",
+          "https://academic-course-management-system-m.vercel.app/__/auth/handler",
           "https://biddabari-routine.vercel.app/__/auth/handler",
           "https://academic-course-management-system-pi.vercel.app/__/auth/handler",
           "http://localhost:3000/__/auth/handler"
