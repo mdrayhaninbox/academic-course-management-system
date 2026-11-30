@@ -17,7 +17,7 @@ import {
   type User
 } from 'firebase/auth';
 import {
-  AcademicDB, AvailCode, Book, Chapter, ClassSession, Course, Holiday, Room, SetupConfig, Teacher, TopicItem, Weekday
+  AcademicDB, AvailCode, Book, Chapter, ClassSession, Course, Holiday, Room, SetupConfig, Teacher, TopicItem, Weekday, TocEntry
 } from '@/lib/types';
 import { exportToCSV, exportToJSON, validateDatabase } from '@/lib/engine';
 import { exportAcademicWorkbookXlsx, exportSingleSheetXlsx, type ExcelImportPreview } from '@/lib/excelSync';
@@ -800,6 +800,366 @@ export default function AcademicApp({
     }));
 
     showToast(`Session ${classId} deleted successfully!`);
+  };
+
+  // AI Assistant Action Executor (Enables AI to update database, assign teachers, create sessions & save TOC)
+  const handleExecuteAIAction = async (action: {
+    action: string;
+    summary: string;
+    details: any;
+  }): Promise<{ success: boolean; message: string }> => {
+    const activeUser = requireSignedIn();
+    if (!activeUser) return { success: false, message: 'এডমিন লগইন প্রয়োজন।' };
+
+    const { action: actionType, details } = action;
+    const today = new Date().toISOString().slice(0, 10);
+
+    try {
+      // 1. UPDATE_CLASS_STATUS
+      if (actionType === 'UPDATE_CLASS_STATUS') {
+        const { classId, newStatus, courseName, scheduledDate, periodId } = details;
+        if (!newStatus) return { success: false, message: 'নতুন স্ট্যাটাস উল্লেখ করা হয়নি।' };
+
+        let affectedCount = 0;
+        const touched: ClassSession[] = [];
+
+        updateDb(prev => {
+          const sessionsToUpdate = prev.classSessions.filter(s => {
+            if (classId && s.classId === classId) return true;
+            if (scheduledDate && s.scheduledDate !== scheduledDate) return false;
+            if (periodId && s.periodId !== periodId) return false;
+            if (courseName) {
+              const cName = courseMap.get(s.courseId)?.courseName || s.courseId;
+              if (cName.toLowerCase() !== courseName.toLowerCase()) return false;
+            }
+            return true;
+          });
+
+          if (sessionsToUpdate.length === 0) return prev;
+          affectedCount = sessionsToUpdate.length;
+          const updatedIds = new Set(sessionsToUpdate.map(s => s.classId));
+
+          const nextSessions = prev.classSessions.map(s => {
+            if (!updatedIds.has(s.classId)) return s;
+            const updated: ClassSession = {
+              ...s,
+              classStatus: newStatus,
+              completionDate: newStatus === 'Completed' ? today : s.completionDate,
+              lastModifiedDate: today
+            };
+            touched.push(updated);
+            return updated;
+          });
+
+          const auditLogs = sessionsToUpdate.map(s => ({
+            changeId: `AUD-AI-${Date.now()}-${s.classId}`,
+            classId: s.classId,
+            oldValue: s.classStatus,
+            newValue: newStatus,
+            changedField: 'Class Status (AI Action)',
+            modifiedBy: 'Biddabari AI Assistant',
+            modificationDate: today,
+            reason: action.summary || 'Updated via AI Assistant Action'
+          }));
+
+          return {
+            ...prev,
+            classSessions: nextSessions,
+            auditLog: [...auditLogs, ...prev.auditLog]
+          };
+        });
+
+        if (affectedCount > 0) {
+          if (touched.length) {
+            applyBatchSessionEditsToCloud(touched, activeUser).catch(() => {});
+          }
+          showToast(`এআই অ্যাকশন: ${affectedCount}টি ক্লাসের স্ট্যাটাস '${newStatus}' আপডেট হয়েছে`);
+          return { success: true, message: `সফলভাবে ${affectedCount}টি ক্লাসের স্ট্যাটাস '${newStatus}' করা হয়েছে!` };
+        }
+        return { success: false, message: 'প্রদত্ত শর্তের সাথে মিলে এমন কোনো ক্লাস সেশন পাওয়া যায়নি।' };
+      }
+
+      // 2. ASSIGN_TEACHER
+      if (actionType === 'ASSIGN_TEACHER') {
+        const { courseName, teacherName, scheduledDate, periodId, classId } = details;
+        const targetTeacher = db.teachers.find(t =>
+          t.teacherName.toLowerCase().includes((teacherName || '').toLowerCase()) ||
+          t.teacherId.toLowerCase() === (teacherName || '').toLowerCase()
+        );
+        if (!targetTeacher) {
+          return { success: false, message: `শিক্ষক '${teacherName}' সিস্টেমে পাওয়া যায়নি।` };
+        }
+
+        let affectedCount = 0;
+        const touched: ClassSession[] = [];
+
+        updateDb(prev => {
+          const sessionsToUpdate = prev.classSessions.filter(s => {
+            if (classId && s.classId === classId) return true;
+            if (scheduledDate && s.scheduledDate !== scheduledDate) return false;
+            if (periodId && s.periodId !== periodId) return false;
+            if (courseName) {
+              const cName = courseMap.get(s.courseId)?.courseName || s.courseId;
+              if (cName.toLowerCase() !== courseName.toLowerCase()) return false;
+            }
+            return true;
+          });
+
+          if (sessionsToUpdate.length === 0) return prev;
+          affectedCount = sessionsToUpdate.length;
+          const updatedIds = new Set(sessionsToUpdate.map(s => s.classId));
+
+          const nextSessions = prev.classSessions.map(s => {
+            if (!updatedIds.has(s.classId)) return s;
+            const updated: ClassSession = {
+              ...s,
+              teacherId: targetTeacher.teacherId,
+              lastModifiedDate: today
+            };
+            touched.push(updated);
+            return updated;
+          });
+
+          return {
+            ...prev,
+            classSessions: nextSessions
+          };
+        });
+
+        if (affectedCount > 0) {
+          if (touched.length) {
+            applyBatchSessionEditsToCloud(touched, activeUser).catch(() => {});
+          }
+          showToast(`এআই অ্যাকশন: শিক্ষক হিসেবে ${targetTeacher.teacherName} অ্যাসাইন করা হয়েছে`);
+          return { success: true, message: `সফলভাবে ${affectedCount}টি ক্লাসে ${targetTeacher.teacherName} স্যারকে দায়িত্ব দেওয়া হয়েছে!` };
+        }
+        return { success: false, message: 'নির্দিষ্ট ক্লাস সেশন খুঁজে পাওয়া যায়নি।' };
+      }
+
+      // 3. CHANGE_ROOM
+      if (actionType === 'CHANGE_ROOM') {
+        const { roomName, courseName, scheduledDate, periodId, classId } = details;
+        const targetRoom = db.rooms.find(r =>
+          r.roomName.toLowerCase().includes((roomName || '').toLowerCase()) ||
+          r.roomId.toLowerCase() === (roomName || '').toLowerCase()
+        );
+        if (!targetRoom) {
+          return { success: false, message: `রুম '${roomName}' পাওয়া যায়নি।` };
+        }
+
+        let affectedCount = 0;
+        const touched: ClassSession[] = [];
+
+        updateDb(prev => {
+          const sessionsToUpdate = prev.classSessions.filter(s => {
+            if (classId && s.classId === classId) return true;
+            if (scheduledDate && s.scheduledDate !== scheduledDate) return false;
+            if (periodId && s.periodId !== periodId) return false;
+            if (courseName) {
+              const cName = courseMap.get(s.courseId)?.courseName || s.courseId;
+              if (cName.toLowerCase() !== courseName.toLowerCase()) return false;
+            }
+            return true;
+          });
+
+          if (sessionsToUpdate.length === 0) return prev;
+          affectedCount = sessionsToUpdate.length;
+          const updatedIds = new Set(sessionsToUpdate.map(s => s.classId));
+
+          return {
+            ...prev,
+            classSessions: prev.classSessions.map(s => {
+              if (updatedIds.has(s.classId)) {
+                const updated = { ...s, roomId: targetRoom.roomId, lastModifiedDate: today };
+                touched.push(updated);
+                return updated;
+              }
+              return s;
+            })
+          };
+        });
+
+        if (affectedCount > 0) {
+          if (touched.length) {
+            applyBatchSessionEditsToCloud(touched, activeUser).catch(() => {});
+          }
+          showToast(`এআই অ্যাকশন: ক্লাসরুম পরিবর্তন করে ${targetRoom.roomName} করা হয়েছে`);
+          return { success: true, message: `সফলভাবে ক্লাসরুম পরিবর্তন করে ${targetRoom.roomName} করা হয়েছে!` };
+        }
+        return { success: false, message: 'নির্দিষ্ট ক্লাস সেশন খুঁজে পাওয়া যায়নি।' };
+      }
+
+      // 4. BULK_COMPLETE_COURSE
+      if (actionType === 'BULK_COMPLETE_COURSE') {
+        const { courseName, date } = details;
+        const targetDate = date || dailyDate;
+        const targetCourse = db.courses.find(c =>
+          c.courseName.toLowerCase() === (courseName || '').toLowerCase() ||
+          c.courseId.toLowerCase() === (courseName || '').toLowerCase()
+        );
+        if (!targetCourse) {
+          return { success: false, message: `কোর্স '${courseName}' খুঁজে পাওয়া যায়নি।` };
+        }
+        handleBulkCourseComplete(targetCourse.courseId, targetDate);
+        return { success: true, message: `${targetCourse.courseName} কোর্সের ${targetDate} তারিখের সব ক্লাস সফলভাবে 'Completed' করা হয়েছে!` };
+      }
+
+      // 5. CREATE_CLASS_SESSION
+      if (actionType === 'CREATE_CLASS_SESSION') {
+        const { courseName, subjectName, teacherName, roomName, scheduledDate, periodId, topicName } = details;
+        const course = db.courses.find(c => c.courseName.toLowerCase().includes((courseName || '').toLowerCase())) || db.courses[0];
+        const teacher = db.teachers.find(t => t.teacherName.toLowerCase().includes((teacherName || '').toLowerCase())) || db.teachers[0];
+        const subject = db.subjects.find(s => s.subjectName.toLowerCase().includes((subjectName || '').toLowerCase()) && s.courseId === course.courseId) || db.subjects.find(s => s.courseId === course.courseId) || db.subjects[0];
+        const room = db.rooms.find(r => r.roomName.toLowerCase().includes((roomName || '').toLowerCase())) || db.rooms[0];
+
+        const periodConfig = db.setup.periods.find(p => p.periodId === periodId) || db.setup.periods[0];
+        const newClassId = `CLS-${Date.now().toString().slice(-6)}`;
+
+        const newSession: ClassSession = {
+          classId: newClassId,
+          courseId: course.courseId,
+          subjectId: subject.subjectId,
+          teacherId: teacher.teacherId,
+          bookId: 'BK-001',
+          chapterId: 'CHP-0001',
+          topicId: topicName || 'PENDING',
+          originalDate: scheduledDate || dailyDate,
+          scheduledDate: scheduledDate || dailyDate,
+          periodId: periodConfig.periodId,
+          startTime: periodConfig.startDisplay,
+          endTime: periodConfig.endDisplay,
+          duration: periodConfig.durationMin,
+          roomId: room.roomId,
+          classType: 'Regular',
+          sessionNumber: db.classSessions.length + 1,
+          originalRoutineId: 'AI-ROUTINE',
+          modificationReference: 'AI Assistant Created',
+          classStatus: 'Planned',
+          completionDate: '',
+          actualDuration: periodConfig.durationMin,
+          remarks: action.summary || 'Created via Biddabari AI',
+          createdDate: today,
+          lastModifiedDate: today
+        };
+
+        handleCreateSession(newSession);
+        return { success: true, message: `নতুন ক্লাস (${newClassId} • ${course.courseName}) সফলভাবে শিডিউল করা হয়েছে!` };
+      }
+
+      // 6. SAVE_BOOK_TOC
+      if (actionType === 'SAVE_BOOK_TOC') {
+        const { bookName, courseName, subjectName, chapters } = details;
+        if (!bookName || !Array.isArray(chapters) || chapters.length === 0) {
+          return { success: false, message: 'বইয়ের নাম ও অধ্যায় তালিকা প্রয়োজন।' };
+        }
+
+        const course = db.courses.find(c => c.courseName.toLowerCase().includes((courseName || '').toLowerCase())) || db.courses[0];
+        const subject = db.subjects.find(s => s.subjectName.toLowerCase().includes((subjectName || '').toLowerCase()) && s.courseId === course.courseId) || db.subjects.find(s => s.courseId === course.courseId) || db.subjects[0];
+
+        const bookId = `BK-${String(db.books.length + 1).padStart(3, '0')}`;
+        let totalTopicsCount = 0;
+
+        const newChapters: Chapter[] = [];
+        const newTopics: TopicItem[] = [];
+        const newTocEntries: TocEntry[] = [];
+
+        chapters.forEach((ch: any, chIdx: number) => {
+          const chId = `CHP-${String(db.chapters.length + chIdx + 1).padStart(4, '0')}`;
+          const chNo = ch.chapterNo || `অধ্যায় ${chIdx + 1}`;
+          const chName = ch.chapterName || `অধ্যায় ${chIdx + 1}`;
+          const topicsList = Array.isArray(ch.topics) ? ch.topics : [];
+
+          newChapters.push({
+            chapterId: chId,
+            bookId,
+            courseId: course.courseId,
+            subjectId: subject.subjectId,
+            chapterNo: chNo,
+            chapterName: chName,
+            pageNumber: '1',
+            topicCount: topicsList.length,
+            verification: 'Verified'
+          });
+
+          topicsList.forEach((top: any, topIdx: number) => {
+            totalTopicsCount++;
+            const topId = `TOP-${String(db.topics.length + totalTopicsCount).padStart(4, '0')}`;
+            const topNo = top.topicNo || `টপিক ${topIdx + 1}`;
+            const topName = typeof top === 'string' ? top : (top.topicName || `টপিক ${topIdx + 1}`);
+            const pageNo = top.pageNumber || '';
+
+            const topicItem: TopicItem = {
+              topicId: topId,
+              chapterId: chId,
+              bookId,
+              courseId: course.courseId,
+              subjectId: subject.subjectId,
+              topicNo: topNo,
+              topicName: topName,
+              pageNumber: pageNo,
+              sourceReference: 'AI Assistant Imported',
+              verification: 'Verified'
+            };
+            newTopics.push(topicItem);
+
+            newTocEntries.push({
+              fileId: 'FILE-AI',
+              bookId,
+              fileName: `${bookName}.docx`,
+              bookName,
+              courseId: course.courseId,
+              courseName: course.courseName,
+              subjectName: subject.subjectName,
+              sectionName: chName,
+              chapterId: chId,
+              chapterNo: chNo,
+              chapterName: chName,
+              topicId: topId,
+              topicNo: topNo,
+              topicName: topName,
+              pageNumber: pageNo,
+              sourceReference: 'AI Assistant Import',
+              verification: 'Verified'
+            });
+          });
+        });
+
+        const newBook: Book = {
+          bookId,
+          bookName,
+          courseId: course.courseId,
+          courseName: course.courseName,
+          subjectId: subject.subjectId,
+          subjectName: subject.subjectName,
+          sourceFileId: 'FILE-AI',
+          author: 'Biddabari Faculty',
+          publisher: 'বিদ্যাবাড়ী পাবলিকেশন্স',
+          totalPages: 100,
+          totalChapters: newChapters.length,
+          totalTopics: totalTopicsCount,
+          verificationStatus: 'Verified',
+          status: 'Active'
+        };
+
+        updateDb(prev => ({
+          ...prev,
+          books: [newBook, ...prev.books],
+          chapters: [...prev.chapters, ...newChapters],
+          topics: [...prev.topics, ...newTopics],
+          tocEntries: [...prev.tocEntries, ...newTocEntries]
+        }));
+
+        showToast(`এআই অ্যাকশন: '${bookName}' এবং ${totalTopicsCount}টি টপিক সেভ হয়েছে!`);
+        return {
+          success: true,
+          message: `সফলভাবে নতুন বই '${bookName}' (${newChapters.length}টি অধ্যায়, ${totalTopicsCount}টি টপিক) Course Content-এ যুক্ত করা হয়েছে!`
+        };
+      }
+
+      return { success: false, message: `অজানা অ্যাকশন টাইপ: ${actionType}` };
+    } catch (err) {
+      return { success: false, message: `অ্যাকশন সম্পন্ন করতে সমস্যা হয়েছে: ${err instanceof Error ? err.message : 'ত্রুটি'}` };
+    }
   };
 
   // Faculty CRUD Handlers
@@ -2439,6 +2799,7 @@ export default function AcademicApp({
         db={db}
         dailyDate={dailyDate}
         onNavigate={targetTab => setTab(targetTab)}
+        onExecuteAction={handleExecuteAIAction}
       />
     </div>
   );

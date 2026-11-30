@@ -4,7 +4,8 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   AlertCircle, BookOpen, Bot, Check, ChevronDown, Copy,
   ExternalLink, FileText, Image as ImageIcon, Layers, MessageSquare,
-  Paperclip, RotateCcw, Send, Settings, Sparkles, Trash2, Upload, X
+  Paperclip, RotateCcw, Send, Settings, Sparkles, Trash2, Upload, X,
+  CheckCircle2, ArrowRight
 } from 'lucide-react';
 import JSZip from 'jszip';
 import { AcademicDB, ClassSession, Weekday } from '@/lib/types';
@@ -17,6 +18,13 @@ interface ChatMessage {
   timestamp: string;
   mode?: 'chat' | 'toc_organizer' | 'routine_audit';
   attachmentName?: string;
+  action?: {
+    action: string;
+    summary: string;
+    details: any;
+  };
+  actionStatus?: 'pending' | 'applying' | 'applied' | 'cancelled' | 'failed';
+  actionResultMsg?: string;
 }
 
 interface AttachedFile {
@@ -33,6 +41,7 @@ interface BiddabariAIAssistantProps {
   db: AcademicDB;
   dailyDate: string;
   onNavigate?: (tab: 'daily' | 'weekly' | 'sessions' | 'distribution' | 'teachers' | 'content' | 'toc' | 'short' | 'setup' | 'conflicts') => void;
+  onExecuteAction?: (action: { action: string; summary: string; details: any }) => Promise<{ success: boolean; message: string }>;
 }
 
 // Helper: Format bytes to human readable size
@@ -80,10 +89,46 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
+// Helper: Extract Action JSON from Gemini's markdown response
+function extractAIAction(text: string): { cleanText: string; action: any | null } {
+  // Regex to match json code block containing "action"
+  const jsonBlockRegex = /```(?:json)?\s*(\{[\s\S]*?"action"\s*:[\s\S]*?\})\s*```/i;
+  const match = text.match(jsonBlockRegex);
+  if (match) {
+    try {
+      const parsed = JSON.parse(match[1]);
+      if (parsed && parsed.action) {
+        const cleanText = text.replace(match[0], '').trim();
+        return { cleanText, action: parsed };
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // Also check if raw JSON with action exists
+  const rawJsonRegex = /(\{[\s\S]*?"action"\s*:\s*"[A-Z_]+"[\s\S]*?\})/i;
+  const rawMatch = text.match(rawJsonRegex);
+  if (rawMatch) {
+    try {
+      const parsed = JSON.parse(rawMatch[1]);
+      if (parsed && parsed.action) {
+        const cleanText = text.replace(rawMatch[0], '').trim();
+        return { cleanText, action: parsed };
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return { cleanText: text, action: null };
+}
+
 export default function BiddabariAIAssistant({
   db,
   dailyDate,
-  onNavigate
+  onNavigate,
+  onExecuteAction
 }: BiddabariAIAssistantProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'chat' | 'toc' | 'audit'>('chat');
@@ -112,6 +157,8 @@ export default function BiddabariAIAssistant({
   const [tocResult, setTocResult] = useState('');
   const [isTocLoading, setIsTocLoading] = useState(false);
   const [copiedToc, setCopiedToc] = useState(false);
+  const [isSavingToc, setIsSavingToc] = useState(false);
+  const [tocSavedSuccess, setTocSavedSuccess] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const chatFileInputRef = useRef<HTMLInputElement>(null);
@@ -192,7 +239,6 @@ ${freeStandbyTeachers.length > 0 ? freeStandbyTeachers.join(', ') : 'আজ ক�
     let previewUrl: string | undefined;
 
     if (lowerName.endsWith('.docx')) {
-      // Extract text from DOCX directly
       extractedText = await parseDocxText(file);
     } else if (file.type.startsWith('image/')) {
       base64Data = await readFileAsBase64(file);
@@ -202,7 +248,6 @@ ${freeStandbyTeachers.length > 0 ? freeStandbyTeachers.join(', ') : 'আজ ক�
     } else if (lowerName.endsWith('.txt') || lowerName.endsWith('.csv') || lowerName.endsWith('.md') || lowerName.endsWith('.json')) {
       extractedText = await file.text();
     } else {
-      // Default fallback
       extractedText = await file.text().catch(() => '');
     }
 
@@ -242,13 +287,11 @@ ${freeStandbyTeachers.length > 0 ? freeStandbyTeachers.join(', ') : 'আজ ক�
       const processed = await processIncomingFile(file);
       setTocAttachment(processed);
 
-      // Auto-populate book name if empty
       if (!tocBookName) {
         const cleanName = file.name.replace(/\.[^/.]+$/, '').replace(/[_|-]/g, ' ');
         setTocBookName(cleanName);
       }
 
-      // If text was extracted (e.g. from docx or txt), preview in textarea
       if (processed.extractedText) {
         setTocRawContent(processed.extractedText.slice(0, 3000));
       }
@@ -319,12 +362,15 @@ ${freeStandbyTeachers.length > 0 ? freeStandbyTeachers.join(', ') : 'আজ ক�
       const data = await res.json();
 
       if (data.success && data.text) {
+        const { cleanText, action } = extractAIAction(data.text);
         const modelMessage: ChatMessage = {
           id: `mod_${Date.now()}`,
           role: 'model',
-          text: data.text,
+          text: cleanText || 'আপনার অনুরোধ বিশ্লেষণ করা হয়েছে। নিচে প্রস্তাবিত অ্যাকশন দেওয়া হলো:',
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          mode: 'chat'
+          mode: 'chat',
+          action: action || undefined,
+          actionStatus: action ? 'pending' : undefined
         };
         setMessages(prev => [...prev, modelMessage]);
       } else {
@@ -355,10 +401,57 @@ ${freeStandbyTeachers.length > 0 ? freeStandbyTeachers.join(', ') : 'আজ ক�
     }
   };
 
+  const handleExecuteMessageAction = async (msgId: string, action: any) => {
+    if (!onExecuteAction) {
+      alert('সিস্টেমে অ্যাকশন এক্সিকিউটর সংযুক্ত নেই।');
+      return;
+    }
+
+    setMessages(prev =>
+      prev.map(m => (m.id === msgId ? { ...m, actionStatus: 'applying' } : m))
+    );
+
+    try {
+      const res = await onExecuteAction(action);
+      if (res.success) {
+        setMessages(prev =>
+          prev.map(m =>
+            m.id === msgId
+              ? { ...m, actionStatus: 'applied', actionResultMsg: res.message }
+              : m
+          )
+        );
+      } else {
+        setMessages(prev =>
+          prev.map(m =>
+            m.id === msgId
+              ? { ...m, actionStatus: 'failed', actionResultMsg: res.message }
+              : m
+          )
+        );
+      }
+    } catch (err) {
+      setMessages(prev =>
+        prev.map(m =>
+          m.id === msgId
+            ? { ...m, actionStatus: 'failed', actionResultMsg: err instanceof Error ? err.message : 'ব্যর্থ হয়েছে' }
+            : m
+        )
+      );
+    }
+  };
+
+  const handleCancelMessageAction = (msgId: string) => {
+    setMessages(prev =>
+      prev.map(m => (m.id === msgId ? { ...m, actionStatus: 'cancelled' } : m))
+    );
+  };
+
   const handleRunTocOrganizer = async () => {
     if ((!tocRawContent.trim() && !tocAttachment) || isTocLoading) return;
     setIsTocLoading(true);
     setTocResult('');
+    setTocSavedSuccess(null);
 
     const promptText = `
 দয়া করে নিচের কাঁচা সূচিপত্র বা আপলোডকৃত ফাইলটি বিশ্লেষণ করে মোট ${tocProposedClasses}টি ক্লাসের জন্য নিখুঁতভাবে সাজিয়ে ও ভাগ করে দিন।
@@ -412,6 +505,65 @@ ${tocRawContent ? `[প্রদত্ত সূচিপত্র / টপি�
     }
   };
 
+  // Direct Save TOC to Database
+  const handleDirectSaveToc = async () => {
+    if (!tocResult || isSavingToc || !onExecuteAction) return;
+    setIsSavingToc(true);
+    setTocSavedSuccess(null);
+
+    const lines = tocResult.split('\n').map(l => l.trim()).filter(Boolean);
+    const chapters: { chapterName: string; topics: { topicName: string; pageNumber?: string }[] }[] = [];
+    let currentChapter: { chapterName: string; topics: { topicName: string; pageNumber?: string }[] } | null = null;
+
+    for (const line of lines) {
+      if (line.startsWith('#') || line.includes('অধ্যায়') || line.includes('ক্লাস') || line.includes('লেকচার') || line.includes('Chapter')) {
+        const cleanName = line.replace(/^[#*\s-]+/, '').trim();
+        currentChapter = { chapterName: cleanName, topics: [] };
+        chapters.push(currentChapter);
+      } else if (line.startsWith('-') || line.startsWith('•') || line.startsWith('*') || /^\d+\./.test(line)) {
+        const cleanTopic = line.replace(/^[-•*\d.\s]+/, '').trim();
+        if (cleanTopic.length > 2) {
+          if (!currentChapter) {
+            currentChapter = { chapterName: 'সাধারণ অধ্যায়', topics: [] };
+            chapters.push(currentChapter);
+          }
+          currentChapter.topics.push({ topicName: cleanTopic });
+        }
+      }
+    }
+
+    if (chapters.length === 0) {
+      chapters.push({
+        chapterName: 'সূচিপত্র অধ্যায় ১',
+        topics: [{ topicName: tocBookName || 'লেকচার ১' }]
+      });
+    }
+
+    const saveAction = {
+      action: 'SAVE_BOOK_TOC',
+      summary: `নতুন বই '${tocBookName || 'নতুন বই'}' এবং এর সূচিপত্র সেভ করা`,
+      details: {
+        bookName: tocBookName || 'নতুন বই',
+        courseName: tocCourseName,
+        subjectName: tocSubjectName || 'সাধারণ',
+        chapters
+      }
+    };
+
+    try {
+      const res = await onExecuteAction(saveAction);
+      if (res.success) {
+        setTocSavedSuccess(res.message);
+      } else {
+        alert(`সেভ করতে সমস্যা হয়েছে: ${res.message}`);
+      }
+    } catch (err) {
+      alert(`ত্রুটি: ${err instanceof Error ? err.message : 'ব্যর্থ হয়েছে'}`);
+    } finally {
+      setIsSavingToc(false);
+    }
+  };
+
   const handleCopyText = (text: string, id: string) => {
     navigator.clipboard.writeText(text);
     setCopiedId(id);
@@ -426,9 +578,9 @@ ${tocRawContent ? `[প্রদত্ত সূচিপত্র / টপি�
 
   const quickPrompts = [
     { label: '📅 আজকের রুটিন ও শিক্ষক তালিকা', text: 'আজকের তারিখে ৫টি কোর্সে কোন কোন শিক্ষক ও বিষয়ে ক্লাস নিচ্ছেন তার পূর্ণাঙ্গ তালিকা দিন।' },
-    { label: '🔍 ফ্রি স্ট্যান্ডবাই শিক্ষক কারা?', text: 'আজকের তারিখে কোন কোন শিক্ষক ফ্রি বা স্ট্যান্ডবাই আছেন?' },
-    { label: '📖 BCS কোর্সের আজকের টপিক', text: 'আজকের তারিখে BCS কোর্সে কোন টপিক পড়ানো হচ্ছে এবং ক্লাস কোন রুমে?' },
-    { label: '⚡ রুটিন কনফ্লিক্ট বা স্বাস্থ্য চেক', text: 'আজকের শিডিউলে কোনো কনফ্লিক্ট, অনুপস্থিতি বা পেন্ডিং সমস্যা আছে কি না বিশ্লেষণ করুন।' }
+    { label: '⚡ BCS এর ৩য় ও ৪র্থ ক্লাস Completed করো', text: 'আজকের তারিখে BCS কোর্সের ৩য় ও ৪র্থ পিরিয়ডের ক্লাস দুটি Completed স্ট্যাটাস মার্ক করে দাও।' },
+    { label: '👨‍🏫 প্রাইমারি বাংলা ক্লাসে বেলাল স্যারকে দাও', text: 'আজকের প্রাইমারি কোর্সের বাংলা ক্লাসে শিক্ষক হিসেবে Belal Sir কে অ্যাসাইন করো।' },
+    { label: '🔍 ফ্রি স্ট্যান্ডবাই শিক্ষক কারা?', text: 'আজকের তারিখে কোন কোন শিক্ষক ফ্রি বা স্ট্যান্ডবাই আছেন?' }
   ];
 
   return (
@@ -468,12 +620,12 @@ ${tocRawContent ? `[প্রদত্ত সূচিপত্র / টপি�
                   <div className="flex items-center gap-1.5">
                     <h3 className="font-bold text-sm text-white">বিদ্যাবাড়ী AI অ্যাসিস্ট্যান্ট</h3>
                     <span className="text-[10px] px-1.5 py-0.2 rounded bg-sky-400/20 text-sky-200 border border-sky-400/30 font-mono">
-                      Gemini 3.5 Flash-Lite
+                      Action Enabled
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-300 flex items-center gap-1 mt-0.5">
                     <span className={`w-1.5 h-1.5 rounded-full ${savedKey ? 'bg-emerald-400' : 'bg-amber-400'}`} />
-                    <span>{savedKey ? 'সংযুক্ত (Online)' : 'API Key প্রয়োজন'}</span>
+                    <span>{savedKey ? 'অনলাইন ও সক্রিয়' : 'API Key প্রয়োজন'}</span>
                     <span>• {dailyDate}</span>
                   </p>
                 </div>
@@ -519,7 +671,7 @@ ${tocRawContent ? `[প্রদত্ত সূচিপত্র / টপি�
                 }`}
               >
                 <MessageSquare className="w-3.5 h-3.5" />
-                <span>রুটিন চ্যাট</span>
+                <span>রুটিন ও অ্যাকশন চ্যাট</span>
               </button>
               <button
                 type="button"
@@ -604,7 +756,7 @@ ${tocRawContent ? `[প্রদত্ত সূচিপত্র / টপি�
             </div>
           )}
 
-          {/* TAB 1: ROUTINE CHAT */}
+          {/* TAB 1: ROUTINE & ACTION CHAT */}
           {activeTab === 'chat' && !showSettings && (
             <div className="flex-1 flex flex-col min-h-0 bg-slate-50/70">
               {/* Message List */}
@@ -615,16 +767,16 @@ ${tocRawContent ? `[প্রদত্ত সূচিপত্র / টপি�
                       <Sparkles className="w-6 h-6" />
                     </div>
                     <div>
-                      <h4 className="font-bold text-sm text-slate-800">বিদ্যাবাড়ী এআই রুটিন অ্যাসিস্ট্যান্ট</h4>
+                      <h4 className="font-bold text-sm text-slate-800">বিদ্যাবাড়ী এআই রুটিন ও অ্যাকশন অ্যাসিস্ট্যান্ট</h4>
                       <p className="text-xs text-slate-500 max-w-xs mx-auto mt-1">
-                        রুটিন, শিক্ষক উপস্থিতি, টপিক বা যেকোনো ফাইল (.docx, ছবি, PDF) আপলোড করে প্রশ্ন করতে পারেন।
+                        রুটিন তথ্য জানার পাশাপাশি সরাসরি ডেটাবেজে ক্লাস স্ট্যাটাস আপডেট, শিক্ষক পরিবর্তন বা নতুন ক্লাস তৈরি করার নির্দেশ দিন।
                       </p>
                     </div>
 
                     {/* Quick Prompts */}
                     <div className="pt-2 text-left space-y-1.5 max-w-sm mx-auto">
                       <span className="text-[10px] uppercase font-bold text-slate-400 block px-1">
-                        দ্রুত জানার জন্য চাপ দিন:
+                        এক ক্লিকে কমান্ড দিন:
                       </span>
                       {quickPrompts.map((qp, i) => (
                         <button
@@ -660,6 +812,90 @@ ${tocRawContent ? `[প্রদত্ত সূচিপত্র / টপি�
                       }`}
                     >
                       <div className="whitespace-pre-wrap">{msg.text}</div>
+
+                      {/* Interactive Action Card if AI proposed database modification */}
+                      {msg.action && (
+                        <div className="mt-3 p-3 rounded-xl bg-amber-50/90 border border-amber-200 text-xs space-y-2 text-left text-slate-800">
+                          <div className="flex items-center justify-between text-amber-900 font-bold">
+                            <span className="flex items-center gap-1.5">
+                              <Sparkles className="w-4 h-4 text-amber-600" />
+                              <span>প্রস্তাবিত ডেটাবেজ অ্যাকশন:</span>
+                            </span>
+                            <span className="text-[10px] bg-amber-200/80 text-amber-950 px-2 py-0.5 rounded-full font-mono uppercase font-bold">
+                              {msg.action.action}
+                            </span>
+                          </div>
+                          <p className="text-amber-900 font-medium">{msg.action.summary}</p>
+
+                          {/* Action Parameters */}
+                          <div className="bg-white rounded-lg p-2.5 border border-amber-200/70 text-[11px] text-slate-700 space-y-1">
+                            {msg.action.details?.courseName && (
+                              <div>কোর্স: <strong>{msg.action.details.courseName}</strong></div>
+                            )}
+                            {msg.action.details?.teacherName && (
+                              <div>শিক্ষক: <strong>{msg.action.details.teacherName}</strong></div>
+                            )}
+                            {msg.action.details?.newStatus && (
+                              <div>নতুন স্ট্যাটাস: <strong className="text-emerald-700">{msg.action.details.newStatus}</strong></div>
+                            )}
+                            {msg.action.details?.roomName && (
+                              <div>ক্লাসরুম: <strong>{msg.action.details.roomName}</strong></div>
+                            )}
+                            {msg.action.details?.scheduledDate && (
+                              <div>তারিখ: <strong>{msg.action.details.scheduledDate}</strong></div>
+                            )}
+                            {msg.action.details?.periodId && (
+                              <div>পিরিয়ড: <strong>{msg.action.details.periodId}</strong></div>
+                            )}
+                          </div>
+
+                          {/* Action Action Buttons or Feedback */}
+                          {(!msg.actionStatus || msg.actionStatus === 'pending') && (
+                            <div className="flex items-center gap-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => handleExecuteMessageAction(msg.id, msg.action!)}
+                                className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition"
+                              >
+                                <Check className="w-3.5 h-3.5" /> পরিবর্তন নিশ্চিত করুন (Apply)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleCancelMessageAction(msg.id)}
+                                className="px-3 py-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 font-medium text-xs transition"
+                              >
+                                বাতিল
+                              </button>
+                            </div>
+                          )}
+
+                          {msg.actionStatus === 'applying' && (
+                            <div className="flex items-center gap-2 text-indigo-700 font-semibold pt-1">
+                              <Sparkles className="w-3.5 h-3.5 animate-spin" />
+                              <span>ডেটাবেজ ও ক্লাউডে পরিবর্তন করা হচ্ছে...</span>
+                            </div>
+                          )}
+
+                          {msg.actionStatus === 'applied' && (
+                            <div className="text-emerald-700 font-bold flex items-center gap-1.5 pt-1 bg-emerald-50 p-2 rounded-lg border border-emerald-200">
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                              <span>{msg.actionResultMsg || 'সফলভাবে ডেটাবেজ ও ক্লাউডে সেভ করা হয়েছে!'}</span>
+                            </div>
+                          )}
+
+                          {msg.actionStatus === 'cancelled' && (
+                            <div className="text-slate-500 text-[11px] pt-1">
+                              অ্যাকশন বাতিল করা হয়েছে।
+                            </div>
+                          )}
+
+                          {msg.actionStatus === 'failed' && (
+                            <div className="text-rose-700 font-medium text-[11px] pt-1">
+                              ⚠️ {msg.actionResultMsg || 'অ্যাকশন সম্পন্ন করতে ব্যর্থ হয়েছে।'}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                     <div className="flex items-center gap-2 mt-1 px-1">
                       <span className="text-[10px] text-slate-400">{msg.timestamp}</span>
@@ -712,7 +948,6 @@ ${tocRawContent ? `[প্রদত্ত সূচিপত্র / টপি�
 
               {/* Chat Input Bar */}
               <div className="p-3 bg-white border-t border-slate-200 flex items-center gap-2">
-                {/* Hidden File Input */}
                 <input
                   ref={chatFileInputRef}
                   type="file"
@@ -744,7 +979,7 @@ ${tocRawContent ? `[প্রদত্ত সূচিপত্র / টপি�
                   placeholder={
                     chatAttachment
                       ? `সংযুক্ত: ${chatAttachment.name} (কিছু লিখতে পারেন বা সরাসরি পাঠাতে পারেন)`
-                      : 'রুটিন সম্পর্কে বাংলায় লিখুন বা ফাইল যুক্ত করুন...'
+                      : 'রুটিন তথ্য জানুন বা ডেটা পরিবর্তনের নির্দেশ দিন...'
                   }
                   className="flex-1 text-xs border border-slate-200 rounded-xl px-3.5 py-2.5 bg-slate-50 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-[#1B365D]"
                 />
@@ -769,7 +1004,7 @@ ${tocRawContent ? `[প্রদত্ত সূচিপত্র / টপি�
                   <BookOpen className="w-4 h-4 text-indigo-700" /> ফাইল আপলোড ও স্মার্ট TOC অর্গানাইজার
                 </div>
                 <p className="text-[11px] text-indigo-700 leading-relaxed">
-                  বইয়ের যে কোনো <strong>Word ফাইল (.docx)</strong>, <strong>বইয়ের সূচিপত্রের ছবি (Image/Scan)</strong>, <strong>PDF</strong> অথবা টেক্সট আপলোড করুন। এআই স্বয়ংক্রিয়ভাবে সূচিপত্র পড়ে আপনার নির্ধারিত ক্লাসের সংখ্যা অনুযায়ী পারফেক্টলি ভাগ করে দেবে।
+                  বইয়ের যে কোনো <strong>Word ফাইল (.docx)</strong>, <strong>বইয়ের সূচিপত্রের ছবি (Image/Scan)</strong>, <strong>PDF</strong> অথবা টেক্সট আপলোড করুন। এআই পুরো সিলেবাস ভাগ করে দেবে এবং এক ক্লিকে সিস্টেমে সেভও করে নিতে পারবেন।
                 </p>
               </div>
 
@@ -910,9 +1145,9 @@ ${tocRawContent ? `[প্রদত্ত সূচিপত্র / টপি�
                 )}
               </button>
 
-              {/* TOC Results Display */}
+              {/* TOC Results Display & Save Button */}
               {tocResult && (
-                <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2 shadow-xs">
+                <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3 shadow-xs">
                   <div className="flex items-center justify-between pb-2 border-b border-slate-100">
                     <span className="font-bold text-xs text-slate-800 flex items-center gap-1.5">
                       <Check className="w-3.5 h-3.5 text-emerald-600" /> প্রস্তাবিত সিলেবাস ও লেকচার ডিস্ট্রিবিউশন
@@ -930,8 +1165,48 @@ ${tocRawContent ? `[প্রদত্ত সূচিপত্র / টপি�
                       <span>{copiedToc ? 'কপি হয়েছে' : 'কপি করুন'}</span>
                     </button>
                   </div>
-                  <div className="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed max-h-72 overflow-y-auto font-sans">
+                  <div className="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto font-sans">
                     {tocResult}
+                  </div>
+
+                  {/* Direct Save to Course Content Button */}
+                  <div className="pt-2 border-t border-slate-100 space-y-2">
+                    <button
+                      type="button"
+                      onClick={handleDirectSaveToc}
+                      disabled={isSavingToc}
+                      className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-xs transition cursor-pointer"
+                    >
+                      {isSavingToc ? (
+                        <>
+                          <Sparkles className="w-4 h-4 animate-spin" />
+                          <span>সিস্টেম ডেটাবেজে সেভ হচ্ছে...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Check className="w-4 h-4" />
+                          <span>📥 এই সিলেবাস সরাসরি সিস্টেমে সেভ করুন (Save to Course Content)</span>
+                        </>
+                      )}
+                    </button>
+
+                    {tocSavedSuccess && (
+                      <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-2.5 text-xs text-emerald-900 font-semibold flex items-center justify-between">
+                        <span>✓ {tocSavedSuccess}</span>
+                        {onNavigate && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsOpen(false);
+                              onNavigate('content');
+                            }}
+                            className="underline text-emerald-700 font-bold ml-2"
+                          >
+                            দেখুন →
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -1005,7 +1280,7 @@ ${tocRawContent ? `[প্রদত্ত সূচিপত্র / টপি�
 
           {/* Footer bar */}
           <div className="bg-slate-100 border-t border-slate-200 px-4 py-2 flex items-center justify-between text-[11px] text-slate-500">
-            <span>বিদ্যাবাড়ী একাডেমি • Multimodal AI File Support</span>
+            <span>বিদ্যাবাড়ী একাডেমি • এআই অ্যাকশন ও ডেটা চেঞ্জ সক্রিয়</span>
             <button
               type="button"
               onClick={() => setShowSettings(!showSettings)}

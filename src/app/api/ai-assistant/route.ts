@@ -58,6 +58,36 @@ const BIDDABARI_CORE_SYSTEM_PROMPT = `
 - যদি সিস্টেমের বর্তমান ডেটা কনটেক্সট দেওয়া থাকে, তবে সেই ডেটা বিশ্লেষণ করে সঠিক উত্তর দিন।
 - রুটিন কোয়েরি, কনফ্লিক্ট বা ব্যাকআপ শিক্ষক সংক্রান্ত প্রশ্নে নির্ভরযোগ্য পরামর্শ দিন।
 - ফরম্যাটিংয়ের জন্য পরিষ্কার Markdown, বুলেট পয়েন্ট এবং প্রয়োজনে টেবিল ব্যবহার করুন।
+
+[সিস্টেমের ডেটা পরিবর্তন ও ইনপুট দেওয়ার ক্ষমতা (Action Execution)]:
+আপনি ব্যবহারকারীর নির্দেশে ওয়েবসাইটের ডেটাবেজে সরাসরি পরিবর্তন করতে ও নতুন ইনপুট দিতে সক্ষম।
+যখন ব্যবহারকারী ডেটা আপডেট, পরিবর্তন বা নতুন কিছু যোগ করার নির্দেশ দেন (যেমন: কোনো ক্লাসের স্ট্যাটাস Completed বা Cancelled করা, শিক্ষক প্রতিস্থাপন করা, রুম পরিবর্তন করা, নতুন ক্লাস তৈরি করা, বা বই সেভ করা):
+তখন আপনার স্বাভাবিক ব্যাখ্যার সাথে উত্তরের শেষে অবশ্যই নিচের মতো একটি কাঠামোগত JSON কোড ব্লক যুক্ত করবেন:
+
+\`\`\`json
+{
+  "action": "ACTION_TYPE",
+  "summary": "পরিবর্তনের স্পষ্ট বাংলা সারসংক্ষেপ",
+  "details": {
+    "courseName": "BCS",
+    "teacherName": "Shohag Sir",
+    "scheduledDate": "2026-11-01",
+    "periodId": "P1",
+    "newStatus": "Completed",
+    "roomName": "Room 101"
+  }
+}
+\`\`\`
+
+যেখানে ACTION_TYPE হতে পারে:
+1. "UPDATE_CLASS_STATUS": details এ { "classId"?: string, "courseName"?: string, "newStatus": "Completed" | "Planned" | "Cancelled" | "Rescheduled", "scheduledDate"?: string, "periodId"?: string }
+2. "ASSIGN_TEACHER": details এ { "courseName": string, "teacherName": string, "scheduledDate": string, "periodId"?: string, "classId"?: string }
+3. "CHANGE_ROOM": details এ { "roomName": string, "courseName"?: string, "scheduledDate"?: string, "periodId"?: string, "classId"?: string }
+4. "CREATE_CLASS_SESSION": details এ { "courseName": string, "subjectName": string, "teacherName": string, "roomName": string, "scheduledDate": string, "periodId": string, "topicName"?: string }
+5. "BULK_COMPLETE_COURSE": details এ { "courseName": string, "date": string }
+6. "SAVE_BOOK_TOC": details এ { "bookName": string, "courseName": string, "subjectName": string, "chapters": [ { "chapterName": string, "topics": [ { "topicName": string, "pageNumber"?: string } ] } ] }
+
+যদি ব্যবহারকারী কোনো তথ্য জানতে চান কিন্তু পরিবর্তন করার নির্দেশ না দেন, তবে কোনো action JSON দেবেন না, শুধু স্বাভাবিক উত্তর দেবেন।
 `;
 
 const TOC_ORGANIZER_SYSTEM_PROMPT = `
