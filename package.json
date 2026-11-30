@@ -1,0 +1,31 @@
+{
+  "name": "academic-course-management-system",
+  "version": "2.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "sync:data": "node scripts/build_database.js",
+    "sync:pull": "node scripts/sync_from_firebase.js",
+    "sync:excel": "node scripts/build_excel.js",
+    "sync:all": "node scripts/build_database.js && node scripts/build_excel.js"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "firebase": "^13.4.0",
+    "jszip": "^3.10.2",
+    "lucide-react": "^1.84.0",
+    "next": "^15.5.29",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.8.3"
+  }
+}

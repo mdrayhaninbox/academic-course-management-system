@@ -1,0 +1,74 @@
+﻿[
+    {
+        "TestId":  "Test 01",
+        "Name":  "Calendar 181 Days (01 Nov 2026 - 30 Apr 2027)",
+        "Result":  "PASS",
+        "Detail":  "Setup!C7 = 181 days"
+    },
+    {
+        "TestId":  "Test 02",
+        "Name":  "Course Reconciliation (Target=3258, Scheduled=2958 + Unscheduled=300)",
+        "Result":  "PASS",
+        "Detail":  "Target=[724,362,724,724,724=3258] | Scheduled=[660,362,700,640,596=2958] | Unscheduled=300"
+    },
+    {
+        "TestId":  "Test 03",
+        "Name":  "Daily Schedule (18 main classes on 2026-11-01)",
+        "Result":  "PASS",
+        "Detail":  "Daily Routine!G4 = 18"
+    },
+    {
+        "TestId":  "Test 04",
+        "Name":  "Teacher Double-Booking Conflict Detection",
+        "Result":  "PASS",
+        "Detail":  "CNF-01 detected 2 conflicting rows when T-ID duplicated in same Date+Period"
+    },
+    {
+        "TestId":  "Test 05",
+        "Name":  "Room Double-Booking Conflict Detection",
+        "Result":  "PASS",
+        "Detail":  "CNF-02 detected 2 conflicting rows when Room ID duplicated in same Date+Period"
+    },
+    {
+        "TestId":  "Test 06",
+        "Name":  "Teacher Unavailable Weekday Detection (-)",
+        "Result":  "PASS",
+        "Detail":  "CNF-04 detected 40 unavailable-day assignments when T013 Sunday set to \u0027-\u0027"
+    },
+    {
+        "TestId":  "Test 07",
+        "Name":  "Class Completion Propagation Across All Modules",
+        "Result":  "PASS",
+        "Detail":  "Dashboard=1, Subject=1, Teacher=1, Book=1, Chapter=1"
+    },
+    {
+        "TestId":  "Test 08",
+        "Name":  "Manual Editing Updates Downstream Reports",
+        "Result":  "PASS",
+        "Detail":  "Room Report R105 usage dynamically updated from 362 to 363"
+    },
+    {
+        "TestId":  "Test 09",
+        "Name":  "Short Course Operational Conflict + Main Quota Isolation",
+        "Result":  "PASS",
+        "Detail":  "SC conflict=TEACHER CONFLICT, Main Scheduled remains 2958"
+    },
+    {
+        "TestId":  "Test 10",
+        "Name":  "Relational Data Integrity \u0026 0 Critical Hard-Constraint Violations",
+        "Result":  "PASS",
+        "Detail":  "Clean-state Critical Conflicts = 0"
+    },
+    {
+        "TestId":  "Test 11",
+        "Name":  "Unscheduled Classes Handling \u0026 Explanation",
+        "Result":  "PASS",
+        "Detail":  "Unscheduled Classes!B4 tracked 300 existing + test row -\u003e 301 total"
+    },
+    {
+        "TestId":  "Test 12",
+        "Name":  "Microsoft Excel Formula Compatibility Scan (All 32 Sheets)",
+        "Result":  "PASS",
+        "Detail":  "Scanned all 32 worksheets; formula errors found = 0"
+    }
+]
